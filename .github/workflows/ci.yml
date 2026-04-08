@@ -1,0 +1,87 @@
+# CI Quality Gate — adapt paths and tools for your project stack
+# See .github/skills/code-quality-tools.md for full tool configuration reference
+#
+# REQUIRED GATES (must all pass before merge):
+#   format check | lint | type check | security scan | dependency audit
+#   license audit | tests + coverage (80% min) | secret scanning
+#
+# PROJECT SETUP: replace <your-*> placeholders before first use
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+
+    # PROJECT SETUP: add services your tests need (postgres, redis, etc.)
+    # services:
+    #   postgres:
+    #     image: postgres:16-alpine
+    #     env:
+    #       POSTGRES_DB: <your-db-name>_test
+    #       POSTGRES_USER: <your-db-user>
+    #       POSTGRES_PASSWORD: test
+    #     options: >-
+    #       --health-cmd pg_isready
+    #       --health-interval 5s
+    #       --health-timeout 5s
+    #       --health-retries 5
+    #     ports:
+    #       - 5432:5432
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # PROJECT SETUP: replace with your language/runtime setup
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r <your-requirements>.txt -r requirements-dev.txt
+
+      # --- Format & Lint ---
+      - name: Format check
+        run: ruff format <your-src-dir>/ --check
+
+      - name: Lint
+        run: ruff check <your-src-dir>/
+
+      # --- Type checking ---
+      - name: Type check
+        run: mypy <your-app-dir>
+
+      # --- Security ---
+      - name: Security scan
+        run: bandit -r <your-app-dir> -ll --exit-zero-on-skips
+
+      - name: Complexity check
+        run: radon cc <your-app-dir> -n C --show-complexity
+
+      - name: Dependency audit
+        run: pip-audit -r <your-requirements>.txt
+
+      - name: License audit
+        run: |
+          pip install pip-licenses
+          pip-licenses --order=license --fail-on="GNU General Public License v2 (GPLv2);GNU General Public License v3 (GPLv3);GNU Affero General Public License v3 (AGPLv3);Server Side Public License"
+
+      # --- Tests ---
+      - name: Tests + coverage
+        run: pytest tests/ -q
+        env:
+          # PROJECT SETUP: add required env vars for tests
+          DATABASE_URL: postgresql://<user>:test@localhost:5432/<db>_test
+
+      # --- Secrets ---
+      - name: Secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
