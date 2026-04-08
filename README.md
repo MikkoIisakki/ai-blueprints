@@ -63,8 +63,3 @@ This updates generic skills and agents. Your domain agents, risk register, decis
 - Project-specific architecture decisions → project `decisions/`
 - Populated risk registers → project `docs/risks/`
 - Stack-specific tools that aren't universally applicable
-
-## Projects Using This Template
-
-- [recommendator](https://github.com/MikkoIisakki/recommendator) — stock recommendation system
-- [motion-detective](https://github.com/MikkoIisakki/motion-detective) — Olympic weightlifting technique analysis

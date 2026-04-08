@@ -1,11 +1,19 @@
-# CI Quality Gate — adapt paths and tools for your project stack
-# See .github/skills/code-quality-tools.md for full tool configuration reference
+# ============================================================
+# CI Quality Gate — TEMPLATE SKELETON
 #
-# REQUIRED GATES (must all pass before merge):
-#   format check | lint | type check | security scan | dependency audit
+# This file is intentionally minimal in the blueprint repo.
+# When you use this template for a new project:
+#
+#   1. Replace <your-*> placeholders with real paths/values
+#   2. Uncomment the services block if you need a database
+#   3. Delete this comment block
+#
+# Required gates (must all pass before merge):
+#   format | lint | type check | security scan | dependency audit
 #   license audit | tests + coverage (80% min) | secret scanning
 #
-# PROJECT SETUP: replace <your-*> placeholders before first use
+# See .github/skills/code-quality-tools.md for full configuration.
+# ============================================================
 
 name: CI
 
@@ -16,72 +24,57 @@ on:
     branches: [main]
 
 jobs:
-  quality:
+  blueprint-check:
     runs-on: ubuntu-latest
-
-    # PROJECT SETUP: add services your tests need (postgres, redis, etc.)
-    # services:
-    #   postgres:
-    #     image: postgres:16-alpine
-    #     env:
-    #       POSTGRES_DB: <your-db-name>_test
-    #       POSTGRES_USER: <your-db-user>
-    #       POSTGRES_PASSWORD: test
-    #     options: >-
-    #       --health-cmd pg_isready
-    #       --health-interval 5s
-    #       --health-timeout 5s
-    #       --health-retries 5
-    #     ports:
-    #       - 5432:5432
-
     steps:
       - uses: actions/checkout@v4
-
-      # PROJECT SETUP: replace with your language/runtime setup
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install dependencies
-        run: pip install -r <your-requirements>.txt -r requirements-dev.txt
-
-      # --- Format & Lint ---
-      - name: Format check
-        run: ruff format <your-src-dir>/ --check
-
-      - name: Lint
-        run: ruff check <your-src-dir>/
-
-      # --- Type checking ---
-      - name: Type check
-        run: mypy <your-app-dir>
-
-      # --- Security ---
-      - name: Security scan
-        run: bandit -r <your-app-dir> -ll --exit-zero-on-skips
-
-      - name: Complexity check
-        run: radon cc <your-app-dir> -n C --show-complexity
-
-      - name: Dependency audit
-        run: pip-audit -r <your-requirements>.txt
-
-      - name: License audit
+      - name: Blueprint repo — no application code to test
         run: |
-          pip install pip-licenses
-          pip-licenses --order=license --fail-on="GNU General Public License v2 (GPLv2);GNU General Public License v3 (GPLv3);GNU Affero General Public License v3 (AGPLv3);Server Side Public License"
+          echo "This is the ai-blueprints template repo."
+          echo "CI runs against application code in projects derived from this template."
+          echo "See .github/workflows/ci.yml for the full quality gate skeleton."
 
-      # --- Tests ---
-      - name: Tests + coverage
-        run: pytest tests/ -q
-        env:
-          # PROJECT SETUP: add required env vars for tests
-          DATABASE_URL: postgresql://<user>:test@localhost:5432/<db>_test
-
-      # --- Secrets ---
-      - name: Secret scan
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  # ============================================================
+  # Uncomment and adapt this job in your project:
+  # ============================================================
+  #
+  # quality:
+  #   runs-on: ubuntu-latest
+  #
+  #   # services:
+  #   #   postgres:
+  #   #     image: postgres:16-alpine
+  #   #     env:
+  #   #       POSTGRES_DB: <your-db>_test
+  #   #       POSTGRES_USER: <your-user>
+  #   #       POSTGRES_PASSWORD: test
+  #   #     options: >-
+  #   #       --health-cmd pg_isready
+  #   #       --health-interval 5s
+  #   #       --health-timeout 5s
+  #   #       --health-retries 5
+  #   #     ports:
+  #   #       - 5432:5432
+  #
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-python@v5
+  #       with:
+  #         python-version: "3.12"
+  #         cache: pip
+  #     - run: pip install -r <your-requirements>.txt -r requirements-dev.txt
+  #     - run: ruff format <your-src>/ --check
+  #     - run: ruff check <your-src>/
+  #     - run: mypy <your-app>/
+  #     - run: bandit -r <your-app>/ -ll --exit-zero-on-skips
+  #     - run: radon cc <your-app>/ -n C --show-complexity
+  #     - run: pip-audit -r <your-requirements>.txt
+  #     - run: |
+  #         pip install pip-licenses
+  #         pip-licenses --fail-on="GNU General Public License v2 (GPLv2);GNU General Public License v3 (GPLv3);GNU Affero General Public License v3 (AGPLv3);Server Side Public License"
+  #     - run: pytest tests/ -q
+  #       env:
+  #         DATABASE_URL: postgresql://<user>:test@localhost:5432/<db>_test
+  #     - uses: gitleaks/gitleaks-action@v2
+  #       env:
+  #         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
