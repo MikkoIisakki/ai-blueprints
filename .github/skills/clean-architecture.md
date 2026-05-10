@@ -1,6 +1,6 @@
 ---
 name: clean-architecture
-description: Clean Architecture principles applied to the recommendator system. Based on Robert C. Martin's Clean Architecture. Defines dependency rules, layer boundaries, and how domain logic is protected from infrastructure concerns. For architect use.
+description: Clean Architecture principles. Based on Robert C. Martin's Clean Architecture. Defines dependency rules, layer boundaries, and how domain logic is protected from infrastructure concerns. For architect use.
 ---
 
 # Clean Architecture
@@ -14,168 +14,118 @@ Based on Robert C. Martin's *Clean Architecture* and Domain-Driven Design princi
 **Source code dependencies must point inward. Inner layers know nothing about outer layers.**
 
 ```
-┌─────────────────────────────────────────────┐
-│  Frameworks & Drivers (outermost)           │
-│  FastAPI, asyncpg, yfinance, APScheduler    │
-│                                             │
-│  ┌───────────────────────────────────────┐  │
-│  │  Interface Adapters                   │  │
-│  │  routers/, storage/, ingestion/       │  │
-│  │                                       │  │
-│  │  ┌─────────────────────────────────┐  │  │
-│  │  │  Application / Use Cases        │  │  │
-│  │  │  signals/, scoring/, alerts/    │  │  │
-│  │  │  ranking/, jobs/                │  │  │
-│  │  │                                 │  │  │
-│  │  │  ┌───────────────────────────┐  │  │  │
-│  │  │  │  Domain / Entities        │  │  │  │
-│  │  │  │  common/types.py          │  │  │  │
-│  │  │  │  Pydantic domain models   │  │  │  │
-│  │  │  │  Domain exceptions        │  │  │  │
-│  │  │  └───────────────────────────┘  │  │  │
-│  │  └─────────────────────────────────┘  │  │
-│  └───────────────────────────────────────┘  │
-└─────────────────────────────────────────────┘
++---------------------------------------------+
+|  Frameworks & Drivers (outermost)           |
+|  Web framework, DB driver, external SDKs    |
+|                                             |
+|  +---------------------------------------+  |
+|  |  Interface Adapters                   |  |
+|  |  routers/handlers, repositories,      |  |
+|  |  ingestion adapters                   |  |
+|  |                                       |  |
+|  |  +---------------------------------+  |  |
+|  |  |  Application / Use Cases        |  |  |
+|  |  |  Business workflows that        |  |  |
+|  |  |  orchestrate domain entities    |  |  |
+|  |  |                                 |  |  |
+|  |  |  +---------------------------+  |  |  |
+|  |  |  |  Domain / Entities        |  |  |  |
+|  |  |  |  Pure data + invariants   |  |  |  |
+|  |  |  |  + domain exceptions      |  |  |  |
+|  |  |  +---------------------------+  |  |  |
+|  |  +---------------------------------+  |  |
+|  +---------------------------------------+  |
++---------------------------------------------+
 
-Arrows point inward only. Domain never imports from storage. Scoring never imports from routers.
+Arrows point inward only. Domain never imports from storage. Use cases never import from routers.
 ```
 
 ---
 
-## Layers in the Recommendator
+## Layers
 
-### Layer 1 — Domain Entities (`common/types.py`)
-Pure Python data classes and domain exceptions. No imports from any other project module. No framework dependencies.
+### Layer 1 — Domain Entities
+Pure data classes / value objects, domain invariants, and domain exceptions. No imports from any other project module. No framework dependencies.
 
-```python
-# common/types.py — domain objects
-@dataclass(frozen=True)
-class Signal:
-    name: str
-    value: float | None
-    signal_type: str   # 'bullish' | 'bearish' | 'neutral' | 'unavailable'
-    weight: float
-
-@dataclass(frozen=True)
-class FactorSnapshot:
-    symbol: str
-    as_of_date: date
-    rsi_14: float | None
-    macd_signal: str | None
-    eps_growth_acceleration: float | None
-    # ... all factor fields
-
-class DomainError(Exception): ...
-class IngestionError(DomainError): ...
-class NoDataError(DomainError): ...
-class ScoringError(DomainError): ...
+```
+# Allowed imports: language stdlib only
+# Examples of what lives here:
+#   - immutable value objects (Money, EmailAddress, OrderId)
+#   - aggregates with invariants (Order, Account)
+#   - domain exceptions (DomainError, ValidationError, ConflictError)
 ```
 
-**Allowed imports**: Python stdlib only (`datetime`, `dataclasses`, `enum`)
+If you can't construct a domain object without first booting a framework or hitting a DB, the boundary has leaked.
 
 ---
 
-### Layer 2 — Use Cases (`signals/`, `scoring/`, `alerts/`, `ranking/`, `jobs/`)
-Business rules. Orchestrates domain entities. Calls storage interfaces via dependency injection — never imports `asyncpg` directly.
+### Layer 2 — Use Cases / Application Services
+Business workflows. Orchestrate domain entities. Call out to repositories and external systems through **port interfaces**, never the concrete driver.
 
-```python
-# signals/technical.py — use case
-from app.common.types import Signal, FactorSnapshot
-# ✓ imports domain types
-# ✗ never imports asyncpg, FastAPI, yfinance
+```
+# A use case looks like:
+class PlaceOrder:
+    def __init__(self, orders: OrderRepository, payments: PaymentGateway): ...
+    def execute(self, command: PlaceOrderCommand) -> OrderId: ...
 
-def compute_rsi_signal(prices: pd.Series) -> Signal:
-    """Pure function. No I/O. Fully unit-testable."""
-    ...
+# Allowed imports: domain + ports + language stdlib
+# Forbidden: concrete DB drivers, web framework, vendor SDKs
 ```
 
-**Allowed imports**: `common/types`, `common/config`, Python stdlib, `pandas`, `pandas-ta`, `numpy`
-
-**Not allowed**: `asyncpg`, `fastapi`, `yfinance`, any `storage/` module
+Use cases are where TDD has the most leverage — they should be unit-testable with fakes injected for every port.
 
 ---
 
-### Layer 3 — Interface Adapters (`storage/`, `ingestion/`, `normalization/`, `api/routers/`)
-Converts data between domain format and external format (DB rows, HTTP responses, API payloads).
+### Layer 3 — Interface Adapters
+Translate between domain types and external formats: DB rows ↔ domain objects, HTTP requests ↔ commands, vendor payloads ↔ domain events.
 
-```python
-# storage/assets.py — adapter
-import asyncpg
-from app.common.types import Asset
+This is where:
+- **Repositories** implement domain ports backed by the real DB driver
+- **Routers / handlers** parse HTTP, call a use case, render the response
+- **Anti-corruption layers** translate vendor formats into domain types
 
-async def get_asset(conn: asyncpg.Connection, symbol: str) -> Asset | None:
-    row = await conn.fetchrow("SELECT * FROM asset WHERE symbol = $1", symbol)
-    if row is None:
-        return None
-    return Asset(**dict(row))   # converts DB row → domain type
 ```
-
-```python
-# api/routers/assets.py — adapter
-from fastapi import APIRouter
-from app.storage import assets as asset_repo   # ✓ imports storage adapter
-# ✗ never imports signals/, scoring/ — no business logic in routers
-
-@router.get("/assets/{symbol}")
-async def get_asset(symbol: str, conn=Depends(get_conn)):
-    asset = await asset_repo.get_asset(conn, symbol)
-    if asset is None:
-        raise HTTPException(404, ...)
-    return AssetResponse.from_domain(asset)
-```
-
-**Allowed imports**: `common/`, `asyncpg`, `fastapi`, framework libraries
-
----
-
-### Layer 4 — Frameworks & Drivers (`main.py`, `jobs/scheduler.py`, external libs)
-Wiring. Plugs everything together. Contains no business logic.
-
-```python
-# main.py — framework layer
-from fastapi import FastAPI
-from app.api.routers import assets, recommendations, alerts
-
-app = FastAPI()
-app.include_router(assets.router, prefix="/v1")
-app.include_router(recommendations.router, prefix="/v1")
+# Routers contain NO business logic — they:
+#   1. parse input
+#   2. invoke a use case
+#   3. render the result
+#
+# Repositories contain NO business logic — they:
+#   1. read/write rows
+#   2. map rows to domain objects
 ```
 
 ---
 
-## Dependency Inversion in Practice
+### Layer 4 — Frameworks & Drivers
+The outermost ring. Wiring code, web framework boot, DB pool setup, vendor SDK initialisation. Pure plumbing — no business rules. This is the *only* layer allowed to know which web framework or which DB driver you use.
 
-Use cases must not depend on storage implementations directly. Use **protocol interfaces** so the use case is testable without a DB:
+---
 
-```python
-# common/ports.py — abstract interfaces (ports)
-from typing import Protocol
+## Dependency Inversion via Ports
 
-class AssetRepository(Protocol):
-    async def get_asset(self, symbol: str) -> Asset | None: ...
-    async def list_active(self, market: str | None = None) -> list[Asset]: ...
+Use cases depend on **ports** (interfaces) defined alongside the domain, not on concrete adapters:
 
-class PriceRepository(Protocol):
-    async def get_prices(self, symbol: str, days: int) -> list[DailyPrice]: ...
+```
+# domain/ports.py
+class OrderRepository(Protocol):
+    def get(self, order_id: OrderId) -> Order | None: ...
+    def save(self, order: Order) -> None: ...
+
+# use_cases/place_order.py — depends on the port
+class PlaceOrder:
+    def __init__(self, orders: OrderRepository): ...
+
+# adapters/postgres_orders.py — implements the port
+class PostgresOrderRepository:
+    def get(self, order_id: OrderId) -> Order | None: ...
+    def save(self, order: Order) -> None: ...
+
+# In tests: inject an in-memory fake. No DB needed.
+# In production: inject the postgres adapter.
 ```
 
-```python
-# signals/fundamental.py — use case depends on protocol, not implementation
-async def compute_fundamental_signals(
-    symbol: str,
-    prices: PriceRepository,       # ← protocol, not asyncpg
-    fundamentals: FundamentalRepository,
-) -> dict[str, Signal]: ...
-```
-
-```python
-# In tests — inject a fake, no DB needed
-class FakePriceRepository:
-    def __init__(self, data): self._data = data
-    async def get_prices(self, symbol, days): return self._data
-
-# In production — inject the real asyncpg-backed implementation
-```
+This is what makes the domain testable in milliseconds without infrastructure.
 
 ---
 
@@ -184,81 +134,60 @@ class FakePriceRepository:
 **The top-level structure should scream what the system does, not what framework it uses.**
 
 ```
-# Bad — screams "it's a web app"
+# Anti-pattern — screams "it's a web app"
 app/
   controllers/
   models/
   views/
 
-# Good — screams "it's a stock recommendation system"
+# Good — screams what the system actually does
 app/
-  signals/          ← computes investment signals
-  scoring/          ← scores and ranks assets
-  alerts/           ← evaluates alert rules
-  ingestion/        ← fetches market data
-  ranking/          ← materialises daily rankings
+  ordering/         <- accept and place orders
+  billing/          <- invoice + collect payment
+  inventory/        <- reserve and release stock
+  notifications/    <- notify customers
 ```
 
-Framework names (`fastapi/`, `sqlalchemy/`) belong in the outermost layer, not the top level.
+Framework names belong inside the outermost layer, not at the top.
 
 ---
 
-## Boundaries and the Anti-Corruption Layer
+## Anti-Corruption Layer
 
-Where the system touches external APIs (yfinance, Alpha Vantage, FRED, Finnhub), use a thin **anti-corruption layer** in `normalization/` that translates external data formats into domain types. The rest of the system never sees yfinance DataFrames or Alpha Vantage JSON dicts.
+Where the system touches an external API or vendor SDK, put a thin **anti-corruption layer** that translates the vendor's shape into a domain shape. The rest of the system never sees the vendor's payloads.
 
-```python
-# normalization/yfinance.py — anti-corruption layer
-def normalize_ohlcv(raw_df: pd.DataFrame, symbol: str) -> list[DailyPrice]:
-    """Translate yfinance DataFrame → domain DailyPrice objects."""
-    return [
-        DailyPrice(
-            symbol=symbol,
-            date=idx.date(),
-            open=row["Open"],
-            close=row["Close"],
-            ...
-        )
-        for idx, row in raw_df.iterrows()
-    ]
+```
+# adapters/<vendor>/normalize.py
+def normalize_payload(raw: dict) -> DomainEvent:
+    """Vendor-shaped dict -> domain event. The rest of the system
+    never knows the vendor's field names."""
 ```
 
-If yfinance changes its column names tomorrow, only `normalization/yfinance.py` changes.
+If the vendor changes their schema tomorrow, only this file changes.
 
 ---
 
 ## Architecture Fitness Functions
 
-These tests verify architectural rules are not violated — run them in CI:
+These are tests that verify architectural rules are not violated. Run them in CI alongside unit tests.
 
-```python
-# tests/architecture/test_dependency_rules.py
-import ast, pathlib
+Common checks:
 
-def test_domain_has_no_external_imports():
-    """common/types.py must not import from asyncpg, fastapi, or yfinance."""
-    source = pathlib.Path("backend/app/common/types.py").read_text()
-    tree = ast.parse(source)
-    forbidden = {"asyncpg", "fastapi", "yfinance", "storage", "api"}
-    imports = {node.names[0].name.split(".")[0]
-               for node in ast.walk(tree)
-               if isinstance(node, (ast.Import, ast.ImportFrom))}
-    violations = imports & forbidden
-    assert not violations, f"Domain layer imports infrastructure: {violations}"
+- Domain layer must not import any framework, DB driver, or vendor SDK
+- Use cases must not import from adapter modules
+- Routers / handlers must not import business logic directly
+- Cross-bounded-context imports must go through a published interface, not internals
 
-def test_signals_do_not_import_storage():
-    """signals/ must not import from storage/."""
-    for path in pathlib.Path("backend/app/signals").glob("*.py"):
-        source = path.read_text()
-        assert "from app.storage" not in source, \
-            f"{path.name} imports storage — violates dependency rule"
+A simple implementation: walk the import AST in tests and assert allowed sets. The exact checks depend on your language and project layout — but every project should have at least one fitness function so the dependency rule is enforced automatically, not by reviewer attention.
 
-def test_routers_do_not_import_signals():
-    """Routers must not import business logic directly."""
-    for path in pathlib.Path("backend/app/api/routers").glob("*.py"):
-        source = path.read_text()
-        assert "from app.signals" not in source, \
-            f"{path.name} imports signals — business logic in router"
-        assert "from app.scoring" not in source, \
-            f"{path.name} imports scoring — business logic in router"
-```
+---
+
+## When to Apply
+
+Clean Architecture pays off when:
+
+- Business rules outlive the frameworks (which they always do)
+- The system has more than trivial domain logic
+- You expect the system to live for years and replace at least one piece of infrastructure during that time
+
+For a five-line script or a throwaway prototype it is overkill. For anything with a non-trivial backlog and an expected lifetime measured in years, the discipline pays back many times over.

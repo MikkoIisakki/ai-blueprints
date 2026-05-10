@@ -1,47 +1,49 @@
 ---
 name: docker-compose-patterns
-description: Docker Compose conventions, healthcheck patterns, network setup, and single-image multi-role backend pattern for the recommendator project.
+description: Docker Compose conventions, healthcheck patterns, network setup, and the single-image multi-role backend pattern.
 ---
 
 # Docker Compose Patterns
 
 ## Core Pattern: One Image, Multiple Roles
 
-The backend is built once and run with different `command:` overrides:
+The backend is built once and run with different `command:` overrides. API, worker, scheduler — all share the same image.
 
 ```yaml
 services:
   api:
     build: ./backend
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: <your-server-command>
     ports:
       - "8000:8000"
 
   worker:
     build: ./backend
-    command: python -m app.jobs.worker
+    command: <your-worker-command>
 
   scheduler:
     build: ./backend
-    command: python -m app.jobs.scheduler
+    command: <your-scheduler-command>
 ```
 
-All three share the same image — build once, tag once, promote once.
+Why: build once, tag once, promote one immutable artifact through environments. Ensures the worker and the API can never drift in dependencies.
 
-## Full Compose Structure
+---
+
+## Compose Skeleton
 
 ```yaml
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine          # pin a specific minor version
     environment:
-      POSTGRES_DB: stocks
-      POSTGRES_USER: stocks
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U stocks -d stocks"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -50,7 +52,7 @@ services:
 
   api:
     build: ./backend
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: <your-server-command>
     env_file: .env
     depends_on:
       db:
@@ -61,7 +63,7 @@ services:
 
   worker:
     build: ./backend
-    command: python -m app.jobs.worker
+    command: <your-worker-command>
     env_file: .env
     depends_on:
       db:
@@ -69,34 +71,8 @@ services:
     networks:
       - back-tier
 
-  scheduler:
-    build: ./backend
-    command: python -m app.jobs.scheduler
-    env_file: .env
-    depends_on:
-      db:
-        condition: service_healthy
-    networks:
-      - back-tier
-
-  grafana:
-    image: grafana/grafana-oss:10.4.0
-    environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
-      GF_AUTH_ANONYMOUS_ENABLED: "false"
-    volumes:
-      - ./services/grafana/provisioning:/etc/grafana/provisioning:ro
-      - grafana_data:/var/lib/grafana
-    ports:
-      - "3000:3000"
-    depends_on:
-      - db
-    networks:
-      - front-tier
-      - back-tier
-
-  caddy:
-    image: caddy:2-alpine
+  proxy:
+    image: caddy:2-alpine               # any TLS-terminating proxy works
     ports:
       - "80:80"
       - "443:443"
@@ -106,13 +82,11 @@ services:
       - caddy_config:/config
     depends_on:
       - api
-      - grafana
     networks:
       - front-tier
 
 volumes:
   postgres_data:
-  grafana_data:
   caddy_data:
   caddy_config:
 
@@ -121,7 +95,9 @@ networks:
   back-tier:
 ```
 
-## Caddyfile (local dev)
+---
+
+## Reverse Proxy (local dev)
 
 ```caddyfile
 # Local dev — no TLS
@@ -129,33 +105,40 @@ networks:
     handle /api/* {
         reverse_proxy api:8000
     }
-    handle /grafana/* {
-        reverse_proxy grafana:3000
-    }
 }
 ```
 
-## Backend Dockerfile
+For deployed environments, a domain name + automatic TLS (`example.com { reverse_proxy api:8000 }`) is enough.
+
+---
+
+## Backend Dockerfile (multi-stage)
 
 ```dockerfile
-FROM python:3.12-slim AS base
+# Generic shape — fill in your stack's tooling
+FROM <base>-slim AS base
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY <manifest-files> ./
+RUN <install-deps-command>
 
 FROM base AS dev
 # Dev: source mounted as volume, hot-reload enabled
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+CMD ["<your-dev-command-with-reload>"]
 
 FROM base AS prod
 COPY . .
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+CMD ["<your-prod-command>"]
 ```
+
+---
 
 ## Rules
 
-- **Never** use anonymous volumes for persistent data
-- All services that depend on the DB must use `condition: service_healthy`
+- **Never** use anonymous volumes for persistent data — always named volumes
+- Every service that depends on the DB must use `depends_on: condition: service_healthy`
 - Secrets only via `.env` — never in `docker-compose.yml` directly
-- Use `back-tier` for all service-to-service communication; `front-tier` only for Caddy-facing services
-- Grafana provisioning directory mounted as `:ro` (read-only)
+- Use `back-tier` for all service-to-service communication; `front-tier` only for proxy-facing services
+- Configuration directories that should never be edited at runtime mount as `:ro`
+- Pin all image tags to specific versions (no `:latest`) — pin to digest in production
+- Healthchecks on every stateful service (DB, cache, queue)
+- Bound log size in service config — see `devops-standards`

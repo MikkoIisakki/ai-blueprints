@@ -1,11 +1,13 @@
 ---
 name: clean-code
-description: Clean code principles and practices for the recommendator codebase. Based on Robert C. Martin's Clean Code and related practices. Mandatory for the engineer agent.
+description: Clean code principles and practices. Based on Robert C. Martin's Clean Code and related practices. Mandatory for the engineer agent.
 ---
 
 # Clean Code
 
 Based on Robert C. Martin's *Clean Code*, Martin Fowler's *Refactoring*, and related practitioner standards. These are not suggestions — they are the bar every implementation must meet.
+
+The examples below use Python-flavoured pseudocode for readability; the rules are language-agnostic. Translate into your language's idioms.
 
 ---
 
@@ -13,26 +15,25 @@ Based on Robert C. Martin's *Clean Code*, Martin Fowler's *Refactoring*, and rel
 
 **Names must reveal intent. If a name requires a comment, rename it.**
 
-```python
+```
 # Bad
 d = 86400
-def calc(p, d):
-    return p * (1 + d) ** (1/365)
+def calc(p, r):
+    return p * (1 + r)
 
 # Good
 SECONDS_PER_DAY = 86400
-def annualized_return(price_series: pd.Series, annual_rate: float) -> float:
-    daily_rate = (1 + annual_rate) ** (1 / 365) - 1
-    return price_series * (1 + daily_rate)
+def total_with_tax(amount: Money, tax_rate: float) -> Money:
+    return amount * (1 + tax_rate)
 ```
 
 Rules:
-- **Classes**: nouns — `EarningsSignal`, `AssetRepository`, `RuleBasedScorer`
-- **Functions**: verb phrases — `compute_rsi`, `fetch_daily_prices`, `evaluate_alert_rules`
-- **Booleans**: questions — `is_market_open`, `has_sufficient_data`, `was_ingested_today`
-- **No abbreviations** unless universally known (`rsi`, `macd`, `eps` are domain-standard)
+- **Classes**: nouns — `OrderRepository`, `EmailValidator`, `PaymentGateway`
+- **Functions**: verb phrases — `place_order`, `fetch_invoice`, `validate_address`
+- **Booleans**: questions — `is_active`, `has_permission`, `was_processed`
+- **No abbreviations** unless universally known in the domain
 - **No single-letter variables** except loop counters and well-known math (`i`, `n`, `x`, `y`)
-- **No type suffixes** — `asset_list` → `assets`, `price_dict` → `prices_by_symbol`
+- **No type suffixes** — `customer_list` -> `customers`, `order_dict` -> `orders_by_id`
 
 ---
 
@@ -40,51 +41,51 @@ Rules:
 
 **A function does one thing. If you can extract a meaningful sub-function, it does more than one thing.**
 
-```python
+```
 # Bad — does fetching, normalising, saving, and triggering in one function
-async def process_ticker(symbol: str, conn) -> None:
-    raw = yf.Ticker(symbol).history(period="1y")
-    df = raw.rename(columns={"Open": "open", "Close": "close"})
-    await conn.execute("INSERT INTO daily_price ...", ...)
-    await publish_task("process_signals", symbol)
+def process_record(id, conn):
+    raw = api.fetch(id)
+    normalized = {k.lower(): v for k, v in raw.items()}
+    conn.execute("INSERT INTO records ...", normalized)
+    queue.publish("record_processed", id)
 
 # Good — each step is named and independently testable
-async def ingest_daily_prices(symbol: str, conn) -> None:
-    raw = await fetch_yfinance_history(symbol, period="1y")
-    await save_raw_snapshot(conn, symbol, "yfinance", "history", raw)
-    prices = normalize_ohlcv(raw, symbol)
-    await upsert_daily_prices(conn, prices)
-    await publish_process_task(symbol)
+def ingest_record(id, conn):
+    raw = fetch_raw(id)
+    save_raw_snapshot(conn, id, raw)
+    record = normalize(raw)
+    upsert_record(conn, record)
+    publish_processed(id)
 ```
 
 Rules:
 - **Small** — if it doesn't fit on one screen, it probably does too much
 - **One level of abstraction per function** — don't mix high-level orchestration with low-level detail
-- **No side effects** — a function named `compute_rsi` must not write to the DB
+- **No hidden side effects** — a function named `compute_score` must not write to the DB
 - **Maximum 3 parameters** — if you need more, introduce a data class
-- **No boolean flag parameters** — `fetch(symbol, include_fundamentals=True)` → split into two functions
+- **No boolean flag parameters** — `fetch(id, include_history=True)` -> split into two functions
 - **Command/Query separation** — a function either returns a value OR causes a side effect, not both
 
 ---
 
 ## Classes
 
-```python
+```
 # Single Responsibility — one reason to change
-class RuleBasedScorer:
-    """Computes composite score from a factor snapshot."""
-    # Only scoring logic here — no DB, no API calls, no config loading
+class CompositeScorer:
+    """Computes a composite score from a feature snapshot."""
+    # Only scoring logic — no DB, no API calls, no config loading
 
-class AssetRepository:
-    """All DB operations for the asset table."""
+class OrderRepository:
+    """All DB operations for the order table."""
     # Only data access — no business logic
 ```
 
 Rules:
 - **Single Responsibility Principle** — one class, one reason to change
 - **Small** — if a class needs a table of contents, split it
-- **Cohesion** — all methods use most of the instance variables; if not, extract a class
-- **No God classes** — a class named `Manager`, `Handler`, or `Processor` is a smell
+- **Cohesion** — methods use most of the instance state; if they don't, extract a class
+- **No God classes** — a class named `Manager`, `Handler`, `Util`, or `Processor` is a smell
 
 ---
 
@@ -92,99 +93,98 @@ Rules:
 
 **Good code is self-documenting. Comments explain why, not what.**
 
-```python
+```
 # Bad — restates the code
 # Add 1 to i
 i += 1
 
 # Bad — describes what the code does (the code already does that)
-# Compute the RSI signal
-rsi = compute_rsi(prices)
+# Compute the score
+score = compute_score(features)
 
 # Good — explains why (not obvious from code)
-# Skip the last day — yfinance returns it as partial if market is still open
-prices = prices.iloc[:-1]
+# Skip the last record — the upstream feed marks it partial until end-of-day
+records = records[:-1]
 
 # Good — names a design pattern being applied
-# Strategy Pattern: scorer is injected so it can be swapped for ML model later
-score = self._scorer.score(factors)
+# Strategy Pattern: scorer is injected so it can be swapped at runtime
+score = self._scorer.score(features)
 ```
 
 Rules:
 - **No commented-out code** — delete it; git history preserves it
 - **No redundant comments** — if the code is clear, no comment needed
-- **TODO comments** are technical debt — create a story in the backlog instead
+- **TODO comments** are technical debt — create a ticket in the backlog instead
 - **Legal/licence headers** belong in files; other file-level context belongs in the module docstring
 
 ---
 
 ## Error Handling
 
-```python
+```
 # Bad — swallows errors silently
 try:
-    prices = fetch_yfinance_history(symbol)
+    result = upstream.fetch(id)
 except Exception:
     pass
 
-# Bad — uses error codes instead of exceptions
-def get_asset(symbol: str) -> Asset | None:
+# Bad — uses sentinel returns instead of exceptions
+def get_record(id) -> Record | None:
     ...
-    return None  # caller might not check
+    return None  # caller might forget to check
 
 # Good — specific exceptions, logged, re-raised or handled explicitly
-async def fetch_yfinance_history(symbol: str) -> pd.DataFrame:
+def fetch_record(id):
     try:
-        df = yf.Ticker(symbol).history(period="1y")
-    except Exception as e:
-        logger.error("yfinance fetch failed", symbol=symbol, error=str(e))
-        raise IngestionError(f"Failed to fetch {symbol} from yfinance") from e
-    if df.empty:
-        raise NoDataError(f"yfinance returned empty data for {symbol}")
-    return df
+        result = upstream.fetch(id)
+    except UpstreamError as e:
+        logger.error("upstream fetch failed", id=id, error=str(e))
+        raise IngestionError(f"failed to fetch {id}") from e
+    if result is None:
+        raise NoDataError(f"upstream returned no data for {id}")
+    return result
 ```
 
 Rules:
 - **Never swallow exceptions** — at minimum log and re-raise
-- **Use specific exception types** — define domain exceptions (`IngestionError`, `NoDataError`, `ScoringError`)
+- **Use specific exception types** — define domain exceptions (`ValidationError`, `ConflictError`, `NotFoundError`)
 - **Fail fast** — validate inputs at boundaries; don't propagate bad data deep into the system
-- **Don't return `None` to indicate failure** — raise an exception or use `Result` typing
+- **Don't return `None` to indicate failure** — raise a domain exception or use a `Result` type
 
 ---
 
 ## Data / State
 
-```python
-# Bad — mutable default arguments
-def compute_signals(prices, indicators=["RSI", "MACD"]):  # shared mutable state
+```
+# Bad — mutable default arguments (Python-specific footgun, but the principle generalises)
+def process(items, tags=["default"]):  # shared mutable state across calls!
+    ...
 
-# Bad — data clumps (always passed together → make a class)
-def score(rsi, macd, volume, eps_growth, revenue_growth, margin_delta):
+# Bad — data clumps (always passed together -> make a class)
+def render(name, street, city, zip, country, phone, email):
     ...
 
 # Good — cohesive data class
-@dataclass(frozen=True)  # immutable where possible
-class FactorSnapshot:
-    symbol: str
-    as_of_date: date
-    rsi_14: float | None
-    macd_signal: str | None
-    eps_growth_acceleration: float | None
-    ...
+@dataclass(frozen=True)
+class Address:
+    street: str
+    city: str
+    zip: str
+    country: str
 ```
 
 Rules:
-- **Immutable by default** — use `frozen=True` dataclasses or Pydantic models
+- **Immutable by default** — use frozen records / value objects where the language supports it
 - **No mutable default arguments** in function signatures
-- **Don't pass primitives when you mean domain objects** — `symbol: str` is fine for a repository call; `price: float` in a scoring function should be `FactorSnapshot`
+- **Don't pass primitives when you mean domain objects** — wrap an ID in `OrderId`, an email in `EmailAddress`
 - **No global mutable state** — config is read-only after startup
 
 ---
 
 ## DRY and YAGNI
 
-- **DRY** (Don't Repeat Yourself) — if you copy-paste logic twice, extract it. Third copy is a rule.
-- **YAGNI** (You Aren't Gonna Need It) — don't build for hypothetical future requirements. Implement what the AC requires.
+- **DRY** (Don't Repeat Yourself) — if you copy-paste logic twice, extract it on the third occurrence
+- **YAGNI** (You Aren't Gonna Need It) — don't build for hypothetical future requirements. Implement what the AC requires
 - **Rule of Three**: tolerate duplication once, refactor on the third occurrence
 
 ---

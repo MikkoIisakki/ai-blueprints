@@ -5,72 +5,67 @@ description: Logging standards, health check design, pipeline staleness detectio
 
 # Observability
 
+Observability is the property that a running system tells you what it is doing without you having to attach a debugger. Three signals matter: **logs**, **metrics**, **traces**. The first two are non-negotiable; tracing is added when distributed call patterns warrant it.
+
+---
+
 ## What "Healthy" Means Per Component
+
+Define this explicitly per component during design. Generic shape:
 
 | Component | Healthy when | Unhealthy signal |
 |---|---|---|
-| **API** | Responds to `/v1/health/ready` in < 500ms | DB unreachable, response > 2s |
-| **Scheduler** | Ingest jobs published within 5 min of scheduled time | No jobs published for > 1h during market hours |
-| **Worker** | Processes jobs with < 30 min lag | Job queue grows, no completions in > 1h |
-| **Ingestion** | `ingest_run` row written with `status=success` within 2h of market close | `status=failed` or no row for today |
-| **Scoring** | `score_snapshot` rows written for all active assets by 19:00 local | Missing rows or `as_of_date` = yesterday |
-| **Database** | `pg_isready` passes, query latency < 50ms | Connection refused, slow queries |
-| **Data freshness** | `daily_price.date` = today for all active assets by 19:00 | Stale dates — data source may be down |
+| **API** | Responds to `/v1/health/ready` in < 500 ms | Dependency unreachable, response > 2 s |
+| **Scheduler** | Jobs published within SLA of scheduled time | No jobs published for > 1 h during expected operating window |
+| **Worker** | Processes jobs with bounded lag | Queue grows; no completions in > 1 h |
+| **Ingestion** | A run record written with `status=success` within freshness SLO | `status=failed` or no run record for the expected window |
+| **Database** | Driver healthcheck passes; query latency < 50 ms | Connection refused; slow queries |
+| **Data freshness** | Read projections updated within freshness SLO | Stale `last_updated_at` |
+
+Document the actual values in `docs/architecture/nfr-matrix.md`.
+
+---
 
 ## Logging Standards
 
-Use structured JSON logging in all services. Never use `print()`.
+Use structured (JSON) logging in all services. Never use `print()` for diagnostic output.
 
-```python
-import logging
-import json
-
+```
 # Standard fields in every log record
 {
   "timestamp": "2026-04-07T10:00:00Z",   # ISO 8601 UTC
-  "level": "INFO",                         # DEBUG / INFO / WARNING / ERROR / CRITICAL
-  "service": "worker",                     # service name
-  "module": "ingestion.yfinance",          # Python module path
-  "event": "price_ingestion_complete",     # snake_case event name
-  "symbol": "AAPL",                        # domain context fields
-  "rows_written": 252,
+  "level": "INFO",                       # DEBUG / INFO / WARNING / ERROR / CRITICAL
+  "service": "worker",                   # service name
+  "module": "ingestion.<source>",        # module / package path
+  "event": "ingest_complete",            # snake_case event name
   "duration_ms": 430,
-  "source": "yfinance"
+  # ...domain context fields (entity ids, counts, etc.)
 }
 ```
 
 **Log levels**:
-- `DEBUG` — per-row detail, timing internals (off in production)
-- `INFO` — job started/completed, rows written, scores computed
-- `WARNING` — recoverable issues: missing data field, API rate limit approaching, stale data detected
-- `ERROR` — failed ingest for a specific asset, unexpected API response, DB write failed
-- `CRITICAL` — total pipeline failure, DB unreachable, scheduler crashed
+- `DEBUG` — per-record detail, internals (off in production by default)
+- `INFO` — job started/completed, rows written, materialisations done
+- `WARNING` — recoverable issues: missing field, rate limit approaching, stale data detected
+- `ERROR` — operation failed for a specific input, unexpected upstream response
+- `CRITICAL` — total pipeline failure, dependency unreachable, scheduler crashed
 
-**Never log**: API keys, passwords, personal data, raw API response payloads (those go in `raw_source_snapshot`)
+**Never log**: API keys, passwords, personal data, full upstream payloads (those go in a `raw_*_snapshot` table for auditability if at all).
+
+---
 
 ## Pipeline Staleness Detection
 
-The Grafana pipeline dashboard queries these to detect staleness:
+For data-pipeline systems, the most useful health signal is "is the data fresh?" Surface this in your dashboards.
 
 ```sql
--- Assets with no price data today
-SELECT a.symbol, a.market, MAX(dp.date) AS last_price_date
-FROM asset a
-LEFT JOIN daily_price dp ON dp.symbol = a.symbol
-WHERE a.active = TRUE
-GROUP BY a.symbol, a.market
-HAVING MAX(dp.date) < CURRENT_DATE
-ORDER BY last_price_date ASC NULLS FIRST;
-
--- Missing score snapshots for today
-SELECT a.symbol
-FROM asset a
-WHERE a.active = TRUE
-  AND NOT EXISTS (
-    SELECT 1 FROM score_snapshot ss
-    WHERE ss.symbol = a.symbol
-      AND ss.as_of_date = CURRENT_DATE
-  );
+-- Generic shape: entities with no fresh data
+SELECT entity_id, MAX(updated_at) AS last_seen
+FROM <projection_table>
+WHERE active = TRUE
+GROUP BY entity_id
+HAVING MAX(updated_at) < NOW() - INTERVAL '<your-freshness-SLO>'
+ORDER BY last_seen ASC NULLS FIRST;
 
 -- Recent ingest run failures
 SELECT source, started_at, status, error_message
@@ -80,59 +75,72 @@ WHERE started_at > NOW() - INTERVAL '24 hours'
 ORDER BY started_at DESC;
 ```
 
+---
+
 ## Health Check Endpoints
 
 ```
-GET /v1/health
-→ 200 always (liveness — is the process running?)
-→ {"status": "ok"}
+GET /v1/health         <- liveness: is the process running?
+                          200 always while alive
+                          body: {"status": "ok"}
 
-GET /v1/health/ready
-→ 200 if DB reachable + last ingest_run < 25h ago
-→ 503 if DB unreachable
-→ {"status": "ok" | "degraded" | "unavailable", "checks": {...}}
+GET /v1/health/ready   <- readiness: are dependencies usable?
+                          200 if DB reachable + freshness within SLO
+                          503 if a critical dependency is down
+                          body: {"status": "...", "checks": {...}}
 ```
 
-Readiness response body:
+Sample readiness body:
+
 ```json
 {
   "status": "degraded",
   "checks": {
     "database": "ok",
-    "last_ingest_us": "2026-04-06T17:30:00Z",
-    "last_ingest_fi": "2026-04-06T19:15:00Z",
-    "stale_assets": 3
+    "last_ingest_at": "2026-04-06T17:30:00Z",
+    "stale_entities": 3
   }
 }
 ```
 
-## `ingest_run` Table
+Liveness must NEVER fail because of a downstream dependency — that causes restart storms. Liveness is "process alive". Readiness is "can serve traffic right now".
 
-Every scheduled job writes an `ingest_run` record:
+---
+
+## Run-history Table
+
+Background workflows should record their own runs in a small operational table — this is the single source of truth for "did the job actually run?":
 
 ```sql
 CREATE TABLE ingest_run (
-    id              BIGSERIAL PRIMARY KEY,
-    source          TEXT NOT NULL,           -- 'yfinance_us', 'yfinance_fi', 'alphavantage', 'fred', 'finnhub'
-    job_type        TEXT NOT NULL,           -- 'daily_prices', 'fundamentals', 'macro', 'news'
-    started_at      TIMESTAMPTZ NOT NULL,
-    finished_at     TIMESTAMPTZ,
-    status          TEXT NOT NULL DEFAULT 'running',  -- 'running', 'success', 'partial', 'failed'
-    assets_attempted INT,
-    assets_succeeded INT,
-    assets_failed    INT,
-    error_message   TEXT,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    id               BIGSERIAL PRIMARY KEY,
+    source           TEXT NOT NULL,
+    job_type         TEXT NOT NULL,
+    started_at       TIMESTAMPTZ NOT NULL,
+    finished_at      TIMESTAMPTZ,
+    status           TEXT NOT NULL DEFAULT 'running',  -- 'running' | 'success' | 'partial' | 'failed'
+    items_attempted  INT,
+    items_succeeded  INT,
+    items_failed     INT,
+    error_message    TEXT,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ```
 
-## Grafana Alert Rules (System Health)
+This table feeds dashboards, freshness alerts, and post-mortem queries.
 
-Configure in Grafana (not application alert_rule table — these are infra alerts):
+---
 
-| Alert | Query | Threshold |
+## Alert Rules
+
+Configure infra-level alerts in your dashboard / alerting tool (provisioned as code — see `gitops`):
+
+| Alert | Query (conceptual) | Threshold |
 |---|---|---|
-| Stale US prices | Count assets with last price > 1 day ago | > 0 after 19:00 ET |
-| Failed ingest run | Count failed ingest_runs in last 24h | > 0 |
-| Missing scores | Count assets with no score today | > 0 after 20:00 ET |
-| API slow | `/v1/health/ready` response time | > 1000ms |
+| Stale data | Count entities with last update outside SLO | > 0 after the expected refresh time |
+| Failed run | Count failed runs in last 24h | > 0 |
+| Missing materialisations | Count expected projections that are absent | > 0 after the materialisation window |
+| API slow | Readiness endpoint response time | > 1000 ms |
+| Error budget burn | Error rate over rolling window | > burn-rate threshold |
+
+Tune thresholds so they alert on real problems and not on noise — see `risk-management` for risk-driven alert design.

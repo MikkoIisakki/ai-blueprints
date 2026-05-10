@@ -14,18 +14,14 @@ Shows the system, its users, and external systems it interacts with. No internal
 
 ```mermaid
 graph TD
-    User([Investor])
-    System[Recommendator System]
-    YF[Yahoo Finance API]
-    AV[Alpha Vantage API]
-    FRED[FRED API]
-    FH[Finnhub API]
+    User([End User])
+    System[Your System]
+    ExtA[External API A]
+    ExtB[External API B]
 
-    User -->|views recommendations & alerts| System
-    System -->|fetches OHLCV + fundamentals| YF
-    System -->|fetches fundamentals + technicals| AV
-    System -->|fetches macro indicators| FRED
-    System -->|fetches news + sentiment| FH
+    User -->|interacts via UI / API| System
+    System -->|fetches data from| ExtA
+    System -->|publishes events to| ExtB
 ```
 
 ### Level 2 — Container Diagram
@@ -33,21 +29,18 @@ Shows deployable units (containers), their responsibilities, and communication.
 
 ```mermaid
 graph TD
-    subgraph Docker Compose
-        API[FastAPI\nREST API\n:8000]
-        Worker[Worker\nFactor computation]
-        Scheduler[Scheduler\nJob dispatch]
-        DB[(PostgreSQL\nstocks DB)]
-        Grafana[Grafana\nDashboards\n:3000]
-        Caddy[Caddy\nReverse Proxy\n:80/:443]
+    subgraph Deployment
+        API[API Service]
+        Worker[Background Worker]
+        DB[(Primary Database)]
+        Cache[(Cache)]
+        Proxy[Reverse Proxy / TLS]
     end
 
-    Scheduler -->|publishes jobs| Worker
     Worker -->|reads/writes| DB
-    API -->|reads pre-computed| DB
-    Grafana -->|SQL reads| DB
-    Caddy -->|proxies| API
-    Caddy -->|proxies| Grafana
+    API -->|reads/writes| DB
+    API -->|reads/writes| Cache
+    Proxy -->|proxies| API
 ```
 
 ### Level 3 — Component Diagram
@@ -56,49 +49,45 @@ Shows internal structure of a container. Use for complex modules.
 ```mermaid
 graph TD
     subgraph Backend App
-        Router[API Routers]
-        Ingest[Ingestion\nper source]
-        Norm[Normalization]
-        Signals[Signals\ntechnical/fundamental]
-        Scoring[Scoring\nrule-based]
-        Ranking[Ranking]
-        Alerts[Alerts]
-        Storage[Storage\nall SQL]
-        Common[Common\nconfig/logging/types]
+        Router[API Routers / Handlers]
+        UseCases[Use Cases / Application Services]
+        Domain[Domain Models + Rules]
+        Storage[Storage / Repositories]
+        Common[Common: config, logging, types]
     end
 
-    Router --> Storage
-    Ingest --> Norm --> Storage
-    Signals --> Storage
-    Scoring --> Storage
-    Ranking --> Storage
-    Alerts --> Storage
-    Router --> Common
-    Ingest --> Common
+    Router --> UseCases
+    UseCases --> Domain
+    UseCases --> Storage
+    Storage --> Common
 ```
 
 ---
 
 ## CQRS — Command Query Responsibility Segregation
 
-The recommendator uses a simplified CQRS pattern:
+A simplified CQRS pattern is often a good fit for systems where read performance and read shape differ materially from write logic:
 
-- **Write path** (Command): ingestion jobs write raw data → normalization → factor computation → score materialization
-- **Read path** (Query): API and Grafana read only from pre-computed tables
+- **Write path** (Command): ingestion / domain events write through use cases → produce materialized state
+- **Read path** (Query): read APIs hit pre-computed projections only
 
-**Rule**: Nothing on the read path triggers computation. All reads are against materialized state.
+**Rule**: nothing on the read path triggers computation. All reads are against materialized state.
 
-**Why**: Decouples read performance from write complexity. Pre-computed results mean consistent, fast API responses regardless of how complex the scoring logic becomes.
+**Why**: decouples read performance from write complexity. Pre-computed projections mean consistent, fast responses regardless of how complex business logic becomes.
+
+Skip CQRS if read and write shapes are essentially the same — it adds complexity that only pays off when projections genuinely diverge from the write model.
 
 ---
 
 ## Module Boundary Rules
 
-1. **`storage/` is the only module that touches the database.** No other module imports `asyncpg` or writes SQL.
-2. **`api/` routers contain no business logic.** They call `storage/` and return. Logic goes in domain modules.
-3. **Domain modules (`signals/`, `scoring/`, `alerts/`) do not import from each other.** They share only `common/` types.
-4. **`common/` contains only infrastructure concerns.** No business rules in config or logging modules.
-5. **`ingestion/` writes to `raw_source_snapshot` first, always.** Normalization happens after the raw record is persisted.
+These are starting points; tailor to your project and document deviations with an ADR.
+
+1. **The storage / repository layer is the only place that touches the database.** No other module talks to the DB driver directly.
+2. **Routers / handlers contain no business logic.** They parse input, call a use case, and return.
+3. **Domain modules do not import each other.** They share only common types.
+4. **The `common` / shared layer contains only infrastructure concerns.** No business rules in config or logging modules.
+5. **Ingestion writes raw input first, always.** Normalisation happens after the raw record is persisted, so debugging always has the source.
 
 Violations are architectural debt. Raise them with the architect before implementing.
 
@@ -110,21 +99,21 @@ Splitting into microservices is justified only when at least one of these is tru
 
 | Trigger | Example |
 |---|---|
-| Independent scaling is required | Ingestion load spikes, but API must stay responsive |
-| Different deployment cadences | ML model updated hourly, API deployed weekly |
+| Independent scaling is required | One workload spikes while another must stay responsive |
+| Different deployment cadences | One module updates hourly, another monthly |
 | Isolation for multi-tenancy | Per-customer data boundaries required |
 | Team ownership boundaries | Different teams own different bounded contexts |
-| A component's failure must not cascade | Scoring failure must not affect API availability |
+| A component's failure must not cascade | One subsystem failing must not take down the rest |
 
 **Not** justified by: "it seems cleaner", "microservices are modern", "we might need it later".
 
-Current state: all triggers are absent → monolith is correct.
+Default to a modular monolith. Split only when a concrete trigger appears.
 
 ---
 
 ## Technology Decision Record (TDR) Format
 
-Use this structure when documenting any technology choice:
+Use this structure when documenting any technology choice (also valid as a flavour of ADR):
 
 ```markdown
 ## TDR-NNN: <Decision Title>

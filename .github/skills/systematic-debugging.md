@@ -43,11 +43,11 @@ Complete each phase before proceeding to the next.
 3. **Check what changed** — `git diff`, `git log --oneline -10`. What was the last change before this broke?
 
 4. **For multi-component failures** — add diagnostic instrumentation at each boundary before proposing fixes:
-   ```python
+   ```
    # Example: ingestion pipeline failure
-   logger.debug("yfinance response: %s", df.shape)          # what entered normalization?
-   logger.debug("normalized rows: %d", len(price_rows))     # what exited normalization?
-   logger.debug("storage upsert result: %s", result)        # what hit the DB?
+   logger.debug("upstream response: %s", raw.shape)          # what entered normalization?
+   logger.debug("normalized rows: %d", len(rows))            # what exited normalization?
+   logger.debug("storage upsert result: %s", result)         # what hit the DB?
    ```
    Run once to see where it breaks, then investigate that component.
 

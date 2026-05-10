@@ -18,21 +18,20 @@ Documentation lives in the repo, versioned alongside the code it describes. A do
 
 ## Documentation by Agent Role
 
-### Analyst → `docs/analysis/`
-- Factor specification documents (one per factor)
-- Algorithm design documents
-- Backtest result summaries
-- Market regime notes
+### Domain expert → `docs/analysis/` (or `docs/<domain>/`)
+- Domain specifications, algorithm or technique design
+- Threshold / weighting rationale
+- Limitations, failure modes, open questions
 
-### Architect → `decisions/`
+### Architect → `decisions/` and `docs/architecture/`
 - Architecture Decision Records (ADRs) — one file per decision
 - System context, container, and component diagrams (Mermaid in `docs/architecture/`)
 - Data model documents (`docs/architecture/data-model.md`)
 - NFR matrix (`docs/architecture/nfr-matrix.md`)
 
 ### Engineer → inline + `docs/`
-- Python docstrings on all public functions and classes
-- Module-level `README.md` for complex modules
+- Docstrings on all public functions, methods, modules, and classes
+- Module-level `README.md` for non-trivial modules
 - `CHANGELOG.md` entries (auto-generated from Conventional Commits)
 
 ### DevOps → `docs/runbooks/`
@@ -49,12 +48,14 @@ Documentation lives in the repo, versioned alongside the code it describes. A do
 
 ## Architecture Decision Records (ADRs)
 
-ADRs live in `decisions/`. Every significant architecture or technology choice gets one. They are append-only — never edit a past ADR, write a new one that supersedes it.
+ADRs live in `decisions/`. Every significant architecture or technology choice gets one. They are append-only — never edit a past ADR; write a new one that supersedes it.
 
 ### File naming
 `decisions/NNN-short-title.md` — e.g. `decisions/001-modular-monolith.md`
 
 ### ADR template
+
+See `decisions/000-adr-template.md` in this repo for the canonical template.
 
 ```markdown
 # ADR-NNN: <Title>
@@ -104,97 +105,75 @@ Do NOT write an ADR for: implementation details, library internals, variable nam
 
 ---
 
-## Python Docstrings
+## Docstrings
 
-All public functions, classes, and modules must have docstrings. Use Google style.
+All public functions, classes, and modules must have docstrings, in your language's conventional style. Cover:
 
-```python
-def compute_rsi_signal(prices: pd.Series, length: int = 14) -> Signal:
-    """Compute RSI signal from a price series.
+- What the function does (one-line summary)
+- Args and their meanings
+- Return value
+- Exceptions raised and when
+- Pre- and post-conditions worth knowing
+
+```
+def compute_score(features: FeatureSnapshot, length: int = 14) -> Score:
+    """Compute a composite score from a feature snapshot.
 
     Args:
-        prices: Closing prices in chronological order (oldest first).
-        length: RSI lookback period in days. Defaults to 14.
+        features: Snapshot of input features in canonical order.
+        length: Lookback window. Defaults to 14.
 
     Returns:
-        Signal with name='RSI', value=float, signal_type in
-        ('bullish', 'neutral', 'bearish', 'unavailable').
-        Returns signal_type='unavailable' with weight=0.0 if fewer
-        than `length` prices are provided.
+        Score with a numeric value and a state in
+        ('strong', 'neutral', 'weak', 'unavailable').
 
     Raises:
-        ValueError: If prices is empty.
+        ValueError: if features is empty.
     """
 ```
 
-**Module docstring** (top of every file):
-```python
-"""Technical signal computation for the recommendator factor engine.
-
-Computes RSI, MACD, Bollinger Band, EMA cross, and OBV signals from
-daily price data. All functions return Signal objects — see common/types.py.
-
-Factor thresholds and weights are defined by the analyst agent (analyst.md).
-Do not change thresholds without analyst approval.
-"""
-```
+**Module docstrings** (top of every file): describe purpose, what the module reads/writes, and important constraints.
 
 **When docstrings are NOT required**:
-- Private functions (`_helper()`) — only if the logic is non-obvious
-- Test functions — test name is the documentation
-- Simple properties / dataclass fields — use field descriptions in Pydantic models instead
+- Private helpers — only if the logic is non-obvious
+- Test functions — the test name is the documentation
+- Trivial dataclass fields — use field-level descriptions in your model framework
 
 ---
 
 ## Module README
 
-Complex modules (more than 3 files or non-obvious design) get a `README.md`:
+Non-trivial modules (more than ~3 files, or non-obvious design) get a `README.md`:
 
 ```markdown
-# Module: signals/
+# Module: <name>
 
-Computes technical and fundamental signals from ingested market data.
+<What this module does in one paragraph.>
 
 ## Responsibilities
-- Reads from: `daily_price`, `factor_snapshot`, `fundamentals` (via storage/)
-- Writes to: `factor_snapshot` (via storage/)
-- Does NOT: access DB directly, call external APIs
+- Reads from: ...
+- Writes to: ...
+- Does NOT: ...
 
 ## Files
-- `technical.py` — RSI, MACD, Bollinger, EMA cross, OBV, ATR
-- `fundamental.py` — EPS acceleration, margin expansion, valuation, quality
-- `sentiment.py` — news sentiment rolling average
+- `<file>.py` — ...
+- `<file>.py` — ...
 
-## Adding a New Signal
-1. Get analyst approval (factor specification + weight proposal)
-2. Add computation function to the appropriate file
-3. Add unit tests in `tests/unit/signals/`
-4. Add column to `factor_snapshot` table via migration
-5. Update `scoring/rule_based.py` with the new weight
-6. Update `docs/analysis/<factor-name>.md`
+## Adding a New <thing>
+1. ...
+2. ...
 ```
 
 ---
 
 ## API Documentation
 
-FastAPI generates OpenAPI automatically from code. Ensure it stays accurate:
+If the project exposes an API, the OpenAPI (or equivalent) spec is part of the contract.
 
-- Every router function has `summary=` and `description=` parameters
-- Every Pydantic response model has `model_config` with `json_schema_extra` for examples
-- Run `make docs` to regenerate `docs/api/openapi.json` — commit it with every API change
-
-```python
-@router.get(
-    "/assets/{symbol}",
-    summary="Get asset detail",
-    description="Returns the latest metadata and score for a single asset.",
-    response_model=AssetDetailResponse,
-    responses={404: {"model": ErrorResponse, "description": "Asset not found"}},
-)
-async def get_asset(symbol: str, conn=Depends(get_conn)) -> AssetDetailResponse:
-    ...
-```
+- Every endpoint has a summary and description
+- Every response model has field descriptions and at least one example
+- The generated spec is committed to the repo with every API-changing PR
+- Breaking changes require a new version prefix (see `api-design`)
 
 ---
 
@@ -202,28 +181,28 @@ async def get_asset(symbol: str, conn=Depends(get_conn)) -> AssetDetailResponse:
 
 `CHANGELOG.md` lives at the repo root. Updated on every release (version tag).
 
-Generated from Conventional Commits using `git-cliff` or `conventional-changelog`:
+Generated from Conventional Commits using `git-cliff`, `conventional-changelog`, or equivalent:
 
 ```bash
 # Generate changelog for a new release
 git cliff --tag v0.2.0 --output CHANGELOG.md
 ```
 
-Format (Keep a Changelog standard):
+Format follows Keep a Changelog:
+
 ```markdown
 # Changelog
 
-## [0.2.0] - 2026-05-01
+## [0.2.0] - YYYY-MM-DD
 
 ### Added
-- RSI signal with oversold/overbought thresholds (#12)
-- Finnish market (.HE) ingestion support (#8)
+- New feature X (#12)
 
 ### Fixed
-- Helsinki market hours off by one hour during DST (#15)
+- Bug Y (#15)
 
 ### Changed
-- Scoring weights rebalanced based on analyst review (#14)
+- Reworked Z (#14)
 ```
 
 ---
@@ -232,38 +211,23 @@ Format (Keep a Changelog standard):
 
 ```
 docs/
-  analysis/               ← analyst: factor specs, algorithm docs
-    rsi-factor.md
-    eps-acceleration-factor.md
-  architecture/           ← architect: diagrams, data model, NFR matrix
-    system-context.md
-    data-model.md
-    nfr-matrix.md
-  requirements/           ← product-manager: RTM, change log
-    traceability.md
-    changes.md
-  runbooks/               ← devops: operational procedures
-    local-setup.md
-    deployment.md
-    failed-migration.md
-    stale-data.md
-  api/                    ← auto-generated
-    openapi.json
+  analysis/               <- domain expert: specs, algorithm docs
+  architecture/           <- architect: diagrams, data model, NFR matrix
+  requirements/           <- product-manager: RTM, change log
+  runbooks/               <- devops: operational procedures
+  api/                    <- auto-generated API spec snapshot
 
-decisions/                ← architect: ADRs (repo root level)
-  001-modular-monolith.md
-  002-postgresql-over-timescaledb.md
-  003-trunk-based-development.md
+decisions/                <- architect: ADRs (repo root level)
 
-CHANGELOG.md              ← repo root
+CHANGELOG.md              <- repo root
 ```
 
 ---
 
 ## Living Documentation Rules
 
-1. **PR that changes behaviour must update the relevant doc in the same commit** — no "I'll update the docs later"
+1. **PRs that change behaviour must update the relevant doc in the same commit** — no "I'll update the docs later"
 2. **Stale docs are bugs** — if you find a doc that contradicts the code, fix the doc (or the code) immediately
 3. **ADRs are append-only** — mark old ones as `Superseded`, write a new one
-4. **Grafana dashboards are docs** — they visualise system behaviour; keep them accurate and provisioned as code
-5. **Test names are docs** — `test_rsi_below_30_returns_bullish` tells you the rule; write test names as specifications
+4. **Dashboards are docs** — they visualise system behaviour; keep them accurate and provisioned as code
+5. **Test names are docs** — `test_score_below_threshold_returns_inactive` tells you the rule; write test names as specifications

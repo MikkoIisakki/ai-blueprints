@@ -1,6 +1,6 @@
 ---
 name: security
-description: Trust boundaries, secret management, API key handling, and auth patterns for the recommendator system across its deployment phases. For architect and devops use.
+description: Trust boundaries, secret management, API key handling, and auth patterns. For architect and devops use.
 ---
 
 # Security
@@ -9,104 +9,136 @@ description: Trust boundaries, secret management, API key handling, and auth pat
 
 ```
 [ Public Internet ]
-      |
-   [ Caddy ]  ← TLS termination, only entry point
-      |
-  ┌───┴────────────┐
-  │  front-tier    │
-  │  API :8000     │
-  │  Grafana :3000 │
-  └───┬────────────┘
-      |
-  ┌───┴────────────────────────────┐
-  │  back-tier (internal only)     │
-  │  Worker, Scheduler, PostgreSQL │
-  └────────────────────────────────┘
+       |
+   [ Reverse proxy (TLS termination) ]    <- only entry point
+       |
+   +---+---------------------+
+   |   front-tier            |
+   |   API (and any UI)      |
+   +---+---------------------+
+       |
+   +---+---------------------+
+   |   back-tier (internal)  |
+   |   Workers, DB, Cache    |
+   +-------------------------+
 ```
 
 **Rules**:
-- PostgreSQL is never exposed outside `back-tier` — no port binding to host
-- Worker and Scheduler have no public interface
-- Grafana is accessible via Caddy only — not directly on :3000 in production
-- API is the only component that talks to external APIs (data sources)
+- The DB is never exposed outside `back-tier` — no port binding to host in production
+- Workers, schedulers, and background jobs have no public interface
+- Internal admin UIs are reachable only via the proxy with auth — not directly on their service ports
+- The API is the only component allowed to call external services from the application layer
+
+---
 
 ## Secret Management
 
-### Phase A & B (local + single Droplet)
-- All secrets in `.env` file, never committed to git
-- `.env.example` committed with placeholder values
+### Local + small-scale deploy
+- All secrets in `.env`; never committed to git
+- `.env.example` committed with placeholder values only
 - `.gitignore` must include `.env`
-- Secrets referenced via environment variables only — no hardcoding
+- Secrets read from environment variables only — never hardcoded
 
-### Required secrets
-```bash
-# .env.example
-DB_PASSWORD=change_me
-GRAFANA_PASSWORD=change_me
-ALPHA_VANTAGE_KEY=your_key_here
-FRED_KEY=your_key_here
-FINNHUB_KEY=your_key_here
+### CI / CD
+- Stored in the CI provider's secret store (e.g. GitHub Repository Secrets)
+- Referenced via `${{ secrets.NAME }}` — never echoed in run output
+- Action / workflow versions pinned to commit SHAs (not tags) in production workflows — prevents supply-chain attacks via tag rewriting
 
-# Phase B — DigitalOcean
-DROPLET_SSH_KEY=           # stored in GitHub Secrets for CD workflow
-DROPLET_HOST=              # stored in GitHub Secrets
-```
+### Larger-scale / multi-tenant
+- Use a managed secrets store (e.g. AWS Secrets Manager, HashiCorp Vault, GCP Secret Manager)
+- For Kubernetes: use the External Secrets Operator (or equivalent) to sync from the secrets store; never use raw `kubectl create secret` in CI logs
 
-### Phase C (DOKS — future)
-Migrate to Kubernetes Secrets + External Secrets Operator (syncs from a secrets manager). Never use `kubectl create secret` with inline values in CI logs.
+---
 
 ## API Key Handling
 
-- External API keys read from environment via `pydantic-settings` config class — never `os.environ.get()` scattered through code
+- External API keys read once at startup via a typed settings / config object — never scattered `os.environ.get(...)` calls through the code
 - Keys never logged, even at DEBUG level
-- Rate limit counters stored in DB (`ingest_run` table) or Redis — API keys never passed between services
+- Rate-limit state stored in DB or cache; keys themselves never passed between services as part of normal traffic
 
-```python
-# Correct pattern — central config
-class Settings(BaseSettings):
-    alpha_vantage_key: str
-    fred_key: str
-    finnhub_key: str
+```
+# Pattern — central typed settings
+class Settings:
     db_url: str
+    third_party_a_key: str
+    third_party_b_key: str
 
-    model_config = SettingsConfigDict(env_file=".env")
+    # loaded once at startup, frozen thereafter
 ```
 
-## Authentication (Phase A & B — Personal Use)
+---
 
-No user auth needed for personal-use local deployment. Grafana protected by admin password.
+## Authentication
 
-For Phase 4 (multi-user SaaS), design auth before implementing:
-- Use an established solution: Auth0, Supabase Auth, or FastAPI + JWT + refresh tokens
-- Never roll a custom auth implementation
-- Design: users table, session management, row-level security in PostgreSQL per user
+- For multi-user systems: use an established solution (e.g. an OIDC provider, Auth0, Supabase Auth, Clerk, or a battle-tested framework integration). Never roll a custom auth implementation
+- Design before implementing: users table, session management, password hashing (`argon2`/`bcrypt` — never plain SHA), CSRF, refresh-token rotation
+- For row-level access control, prefer DB-level enforcement (e.g. Postgres RLS) over relying on app-layer filters alone
+
+---
 
 ## Data Sensitivity
 
+Define a sensitivity table per project. Generic shape:
+
 | Data | Sensitivity | Handling |
 |---|---|---|
-| API keys | High | `.env` only, never logged |
-| Stock price data | Low (public) | Standard DB access |
-| User watchlists (Phase 4) | Medium | Owned by user, row-level access control |
-| Raw API snapshots | Low | Internal only, not exposed via API |
-| Grafana dashboards | Low | Admin password protected |
+| Credentials, API keys | High | Secrets store only; never logged |
+| Personal data (PII) | High | Encrypted at rest; access logged; minimised |
+| Internal ops data | Medium | Internal access only |
+| Public data | Low | Standard DB access |
 
-## GitHub Actions Security
+Apply the principle of least privilege: every component has the minimum data access it needs to do its job, and nothing more.
 
-- API keys and SSH credentials stored as **GitHub repository secrets** — never in workflow YAML files
-- Use `secrets.CONTEXT_NAME` syntax, never echo secrets in run steps
-- Pin action versions to a commit SHA (e.g. `actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af68`) in production workflows — prevents supply chain attacks on tags
+---
 
-## Caddy Security Headers
+## SQL Injection
 
-Configure in `Caddyfile` for production:
+The single most common high-severity vulnerability. **Always use parameterised queries.**
+
+```
+# CRITICAL vulnerability — never
+db.execute(f"SELECT * FROM users WHERE id = '{user_id}'")
+
+# Correct
+db.execute("SELECT * FROM users WHERE id = $1", user_id)
+```
+
+This rule has no exceptions. ORMs do this for you; raw SQL does not — be explicit.
+
+---
+
+## Reverse Proxy Security Headers
+
+Configure on the proxy for production. Example with Caddy:
+
 ```caddyfile
-api.yourdomain.com {
+api.example.com {
     header {
         X-Content-Type-Options nosniff
         X-Frame-Options DENY
         Referrer-Policy strict-origin-when-cross-origin
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
     }
     reverse_proxy api:8000
 }
 ```
+
+Equivalent middleware exists for nginx, Traefik, etc. The principle is the same.
+
+---
+
+## Dependency Security
+
+- All dependencies pinned (see `devops-standards`)
+- CI runs a vulnerability audit on every PR (`pip-audit`, `npm audit`, `govulncheck`, etc.)
+- Container images scanned with `trivy` or equivalent
+- Forbidden licences (GPL/AGPL/SSPL for commercial) blocked in CI
+
+---
+
+## Logs and Audit
+
+- Authentication events logged (success and failure)
+- Admin / privileged actions logged with actor and timestamp
+- Logs themselves never contain credentials, full auth tokens, or PII (mask before emitting)
+- Log retention defined per data sensitivity in `docs/runbooks/`

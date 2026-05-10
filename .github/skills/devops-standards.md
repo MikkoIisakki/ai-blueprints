@@ -7,40 +7,43 @@ description: Standard DevOps practices beyond GitOps — dependency management, 
 
 ## Dependency Management
 
-### Python
-- Pin all dependencies to exact versions in `requirements.txt` (use `pip-compile` from `pip-tools`)
-- Separate files: `requirements.txt` (runtime), `requirements-dev.txt` (test/lint only)
-- Dependabot enabled for automated PRs on outdated packages (`.github/dependabot.yml`)
-- Review Dependabot PRs weekly — don't let them accumulate
+Pin all dependencies to exact versions. Track upgrades via Dependabot (or Renovate) and review weekly so they don't accumulate.
 
 ```yaml
-# .github/dependabot.yml
+# .github/dependabot.yml — adapt ecosystems to your stack
 version: 2
 updates:
-  - package-ecosystem: pip
-    directory: /backend
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-
+  # GitHub Actions versions are universal
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+
+  # Add per-stack ecosystems below — examples:
+  # - package-ecosystem: pip       # Python
+  # - package-ecosystem: npm       # Node / TS
+  # - package-ecosystem: gomod     # Go
+  # - package-ecosystem: docker    # Docker base images
 ```
 
-### Docker base images
-- Pin to digest, not just tag: `python:3.12-slim@sha256:abc123...` in production
-- Use `docker scout` or `trivy` to scan images for CVEs in CI
+Per-stack lockfile expectations:
+
+| Stack | Lockfile / pinning |
+|---|---|
+| Python | `requirements.txt` produced by `pip-compile`, or `uv.lock` / `poetry.lock` |
+| Node / TS | `package-lock.json`, `pnpm-lock.yaml`, or `yarn.lock` committed |
+| Go | `go.mod` + `go.sum` committed |
+| Containers | Pin base images by digest in production, e.g. `python:3.12-slim@sha256:...` |
+
+Container base images should be scanned in CI:
 
 ```yaml
-# CI step: scan image for vulnerabilities
 - name: Scan image
   uses: aquasecurity/trivy-action@master
   with:
-    image-ref: ghcr.io/${{ github.repository }}/backend:${{ github.sha }}
+    image-ref: ghcr.io/${{ github.repository }}/<service>:${{ github.sha }}
     severity: CRITICAL,HIGH
-    exit-code: 1   # fail CI on critical/high CVEs
+    exit-code: 1
 ```
 
 ---
@@ -49,21 +52,23 @@ updates:
 
 - **Non-root user** in all Dockerfiles — never run as root inside a container
 - **Read-only filesystem** where possible — mount only what needs to be writable
-- **Minimal base images** — `python:3.12-slim`, not `python:3.12`
-- **Multi-stage builds** — dev stage for development, prod stage strips test deps and source tools
-- **`.dockerignore`** must exist — exclude `.git`, `tests/`, `.env`, `__pycache__`, `*.pyc`
+- **Minimal base images** — distroless or `-slim` variants
+- **Multi-stage builds** — build stage compiles, prod stage strips dev tooling
+- **`.dockerignore`** must exist — exclude `.git`, `tests/`, `.env`, build caches
 
 ```dockerfile
-FROM python:3.12-slim AS base
-RUN groupadd -r app && useradd -r -g app app   # non-root user
+# Generic shape — adapt for your stack
+FROM <base>-slim AS base
+RUN groupadd -r app && useradd -r -g app app
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# install deps using your stack's package manager
+COPY <manifest-files> ./
+RUN <install-deps-command>
 
 FROM base AS prod
 COPY --chown=app:app . .
-USER app                                        # switch to non-root
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+USER app
+CMD ["<your-server-command>"]
 ```
 
 ---
@@ -74,38 +79,38 @@ Dev, CI, and production must run the same stack versions. Divergence causes "wor
 
 | What | Enforced by |
 |---|---|
-| Python version | `.python-version` file (pyenv) + `setup-python` version in GHA |
-| PostgreSQL version | `postgres:16-alpine` pinned in `docker-compose.yml` and CI service |
-| Dependency versions | `requirements.txt` pinned with `pip-compile` |
-| OS | All environments use Linux containers (no macOS-specific behaviour) |
+| Language version | Version file (`.python-version`, `.nvmrc`, `go.mod`) checked in CI |
+| Database version | Pinned image in `docker-compose.yml` and matched in CI services |
+| Dependency versions | Lockfile committed; CI installs from lockfile |
+| OS | All environments use Linux containers — no host-specific behaviour |
 
-Local dev uses the same `docker-compose.yml` as CI services. No "I run Postgres locally on macOS" — always Docker.
+Local dev uses the same `docker-compose.yml` as CI services. No "I run Postgres locally on my host" — always Docker.
 
 ---
 
 ## Secret Rotation
 
-- API keys (Alpha Vantage, FRED, Finnhub) rotated every 90 days
-- DB passwords rotated on any suspected exposure
+- All credentials rotated on a defined schedule (typical: 90 days for API keys)
+- Credentials rotated immediately on any suspected exposure
 - Rotation procedure:
-  1. Generate new secret
-  2. Update `.env` locally (test still works)
-  3. Update GitHub repository secret
-  4. Deploy (CD applies) — verify system still works
+  1. Generate new secret in the issuing system
+  2. Update `.env` locally; verify the app still works
+  3. Update CI / deployment secret store
+  4. Deploy and verify
   5. Revoke the old secret
 
-Never store rotation history in Git. Use a password manager.
+Never store rotation history in Git. Use a password manager or secrets manager.
 
 ---
 
 ## Log Management
 
-All services log to stdout/stderr (Docker captures). No log files written inside containers.
+All services log to stdout/stderr — let the container runtime capture. No log files written inside containers.
 
 ```yaml
-# docker-compose.yml logging config
+# docker-compose.yml — bound log size to prevent disk fill
 services:
-  api:
+  app:
     logging:
       driver: json-file
       options:
@@ -113,7 +118,7 @@ services:
         max-file: "5"
 ```
 
-For Phase B (Droplet): logs accessible via `docker compose logs -f`. Consider shipping to a log aggregator (e.g. Grafana Loki via Promtail) once debugging reveals the need.
+For deployed environments, ship logs to an aggregator (Loki, CloudWatch, Datadog, etc.) once debugging volume justifies it. Until then, `docker compose logs -f` is fine.
 
 ---
 
@@ -121,15 +126,15 @@ For Phase B (Droplet): logs accessible via `docker compose logs -f`. Consider sh
 
 Runbooks live in `docs/runbooks/`. Each covers a failure scenario with step-by-step recovery.
 
-Required runbooks (create at Phase 3):
+Required runbooks (create as the system grows):
 
 | Runbook | Scenario |
 |---|---|
 | `restart-services.md` | Services crashed or unresponsive |
 | `failed-migration.md` | Migration applied but schema is wrong |
-| `stale-data.md` | Prices not updated — data source issue |
+| `stale-data.md` | Upstream feed silent or producing bad data |
 | `restore-db.md` | Database corruption or accidental delete |
-| `rotate-secrets.md` | API key or password rotation procedure |
+| `rotate-secrets.md` | Credential rotation procedure |
 
 Runbook format:
 ```markdown
@@ -152,48 +157,45 @@ Runbook format:
 
 ## Backup Strategy
 
-### Phase A (local) — no formal backup needed
+- **Local dev** — no formal backup needed
+- **Staging / single-server prod** — managed DB with automated daily backups + point-in-time recovery; test restore at least once after setup
+- **Multi-tenant prod** — scheduled `pg_dump` (or equivalent) shipped to object storage; verify restore monthly
 
-### Phase B (Managed PostgreSQL on DigitalOcean)
-- DigitalOcean Managed PostgreSQL includes daily automated backups (7-day retention)
-- Enable Point-in-Time Recovery (PITR) — DigitalOcean supports this on paid plans
-- Test restore at least once after initial setup — an untested backup is not a backup
-
-### Phase C (DOKS)
-- Use `pg_dump` scheduled job + upload to DigitalOcean Spaces (S3-compatible)
-- Verify restore monthly
+An untested backup is not a backup. Schedule a periodic restore drill.
 
 ---
 
 ## Performance Baselines
 
-Establish and track these from Phase 1:
+Establish and track baseline metrics from the start. Sample SLOs (adjust to project):
 
 | Metric | Target | Measure with |
 |---|---|---|
-| API p95 response | < 200ms | Grafana + postgres query timing |
-| Daily ingest time | < 30 min | `ingest_run.finished_at - started_at` |
-| Score freshness | < 1h after market close | `score_snapshot.as_of_date` vs current time |
-| DB query p99 | < 50ms | `pg_stat_statements` extension |
-| Container startup | < 30s | `docker compose up` timing |
+| API p95 response | < 200 ms | metrics scrape (Prometheus, Datadog, etc.) |
+| Background job duration | within SLA | job duration metric per pipeline |
+| Read freshness | within freshness SLO | `last_updated_at` vs current time |
+| DB query p99 | < 50 ms | DB-native slow query stats |
+| Container startup | < 30 s | `docker compose up` timing |
 
-Enable `pg_stat_statements` in PostgreSQL to track slow queries:
+For Postgres specifically, enable `pg_stat_statements` to track slow queries:
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
--- Then query:
-SELECT query, mean_exec_time, calls FROM pg_stat_statements ORDER BY mean_exec_time DESC LIMIT 20;
+SELECT query, mean_exec_time, calls
+FROM pg_stat_statements
+ORDER BY mean_exec_time DESC
+LIMIT 20;
 ```
 
 ---
 
-## On-Call Readiness (Phase B+)
+## On-Call Readiness
 
-Even for personal use, define what wakes you up:
+Even for solo or small-team projects, define a severity model so it is clear what wakes someone up:
 
 | Severity | Examples | Response |
 |---|---|---|
-| P1 — Data silent | No prices ingested for > 2 days | Fix same day |
-| P2 — Degraded | Some tickers missing, scores stale | Fix within 48h |
-| P3 — Cosmetic | Grafana panel broken, metric label wrong | Fix next sprint |
+| P1 — Outage / data silence | Service down, ingest pipeline silent for > N hours | Fix same day |
+| P2 — Degraded | Partial outage, stale data, failing background jobs | Fix within 48h |
+| P3 — Cosmetic | Dashboard panel broken, metric label wrong | Fix next sprint |
 
-Grafana alert rules (provisioned as code) notify via email for P1/P2.
+Alerting (Grafana alerts, PagerDuty, Opsgenie, etc.) should be provisioned as code so the alert rules are versioned and reviewable.

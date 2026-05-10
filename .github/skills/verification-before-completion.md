@@ -27,18 +27,18 @@ Before claiming any status — done, passing, fixed, complete:
 
 Skipping any step is asserting without evidence.
 
-## Verification Commands for This Project
+## Verification Commands (fill in for your stack)
 
-| Claim | Command | Success criteria |
+| Claim | Command (substitute your tooling) | Success criteria |
 |---|---|---|
-| Tests pass | `pytest -q` | `N passed, 0 failed` |
-| Coverage met | `pytest --cov=app --cov-report=term-missing` | No module below 80% |
-| Lint clean | `ruff check backend/` | `All checks passed` |
-| Type-safe | `mypy backend/app` | `Success: no issues found` |
-| Security clean | `bandit -r backend/app -ll` | No HIGH or CRITICAL findings |
-| Complexity within limit | `radon cc backend/app -n C` | No output (no CC > 10) |
-| Migration applies cleanly | `psql ... -f db/migrations/NNN.sql` | No errors |
-| Endpoint works | `curl -s http://localhost:8000/v1/...` | Expected JSON, expected status code |
+| Tests pass | `<your-test-runner>` | `N passed, 0 failed` |
+| Coverage met | `<your-test-runner> --coverage` | No module below 80% |
+| Lint clean | `<your-linter>` | Zero violations |
+| Type-safe | `<your-type-checker>` | Zero errors |
+| Security clean | `<your-security-scanner>` | No HIGH or CRITICAL findings |
+| Complexity within limit | `<your-complexity-tool>` | No output (no CC > 10) |
+| Migration applies cleanly | `<your-migration-runner>` against a clean DB | No errors, idempotent |
+| Endpoint works | `curl -s <url>` | Expected JSON, expected status code |
 | AC verified | Read AC, check each Given/When/Then | Each criterion explicitly confirmed |
 
 ## Common Failures

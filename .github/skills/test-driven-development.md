@@ -1,13 +1,13 @@
 ---
 name: test-driven-development
-description: TDD process, test pyramid, pytest conventions, fixture patterns, and how to write Given/When/Then tests for the recommendator codebase. For engineer use.
+description: TDD process, test pyramid, naming conventions, fixture patterns, and how to write Given/When/Then tests. For engineer use.
 ---
 
 # Test-Driven Development
 
 ## The TDD Cycle
 
-**Red → Green → Refactor. Always in this order.**
+**Red -> Green -> Refactor. Always in this order.**
 
 ```
 1. Read the acceptance criterion (Given/When/Then from product-manager)
@@ -19,201 +19,202 @@ description: TDD process, test pyramid, pytest conventions, fixture patterns, an
 
 If you write code before a failing test exists, you are not doing TDD. Stop, write the test first.
 
+---
+
 ## Test Pyramid
 
 ```
         /\
        /  \   E2E (rare — manual or smoke tests only)
-      /────\
-     / Integ \  Integration tests — real DB, real FastAPI client
-    /──────────\
+      /----\
+     / Integ \  Integration tests — real DB, real HTTP client
+    /----------\
    /   Unit     \  Unit tests — pure functions, no I/O, fast
   /______________\
 ```
 
-- **Unit tests**: majority of tests. Pure functions. No DB, no network. Run in < 1s total.
-- **Integration tests**: real PostgreSQL via Docker. Cover storage layer and API endpoints. Run in CI.
-- **E2E**: manual verification only (for now). `docker compose up` + manual API calls.
+- **Unit tests**: majority of tests. Pure functions. No DB, no network. Run in < 1 s total.
+- **Integration tests**: real DB (Postgres in a container, not SQLite substitution). Cover storage layer and API endpoints. Run in CI.
+- **E2E**: smoke tests against the deployed system, or manual verification for early-stage projects.
 
-## Pytest Conventions
+---
 
-### File structure
+## File Structure
+
 ```
 tests/
   unit/
-    signals/
-      test_technical.py
-      test_fundamental.py
-      test_sentiment.py
-    scoring/
-      test_rule_based.py
-    normalization/
-      test_normalizers.py
-    common/
-      test_market_hours.py
+    <module>/
+      test_<thing>.py
   integration/
-    test_storage_assets.py
-    test_storage_prices.py
-    test_storage_factors.py
-    test_api_assets.py
-    test_api_recommendations.py
-  conftest.py
+    test_<endpoint>.py
+    test_<repository>.py
+  fixtures/         <- test data, sample files
+  conftest.py       <- shared fixtures
 ```
 
-### Test naming
-`test_<what>_<condition>_<expected>`:
-```python
-def test_rsi_below_30_returns_bullish_signal(): ...
-def test_score_with_no_signals_returns_hold(): ...
-def test_get_asset_unknown_symbol_returns_404(): ...
+---
+
+## Test Naming
+
+`test_<what>_<condition>_<expected>` — the test name reads as a specification.
+
+```
+def test_score_below_threshold_returns_inactive(): ...
+def test_total_with_empty_basket_returns_zero(): ...
+def test_get_resource_unknown_id_returns_404(): ...
 ```
 
-### Given/When/Then in test structure
+---
+
+## Given / When / Then in Test Structure
 
 Map acceptance criteria directly to test structure using comments:
 
 ```python
-def test_daily_price_history_returns_correct_range():
-    # Given: AAPL has 60 days of price data in the DB
-    # When: GET /v1/assets/AAPL/prices?days=30
-    # Then: returns exactly 30 rows, descending date order
-    #   And: each row has date, open, high, low, close, volume
+def test_history_endpoint_returns_correct_range():
+    # Given: <entity> has 60 days of data in the DB
+    # When:  GET /v1/<entities>/<id>/history?days=30
+    # Then:  returns exactly 30 rows in descending order
+    #   And: each row has the documented fields
 
-    seed_prices(symbol="AAPL", days=60)
+    seed_history(entity_id="X", days=60)
 
-    response = client.get("/v1/assets/AAPL/prices?days=30")
+    response = client.get("/v1/entities/X/history?days=30")
 
     assert response.status_code == 200
-    data = response.json()["data"]
-    assert len(data) == 30
-    assert data[0]["date"] > data[-1]["date"]   # descending
-    assert all({"date","open","high","low","close","volume"} <= set(row) for row in data)
+    rows = response.json()["data"]
+    assert len(rows) == 30
+    assert rows[0]["date"] > rows[-1]["date"]   # descending
 ```
 
-## Fixtures
+---
 
-Define all shared fixtures in `tests/conftest.py`:
+## Fixtures (Shared Test State)
+
+Define all shared fixtures in `conftest.py` (or your language's equivalent).
 
 ```python
 import pytest
-import asyncpg
 
 @pytest.fixture(scope="session")
-async def db_pool():
-    pool = await asyncpg.create_pool(TEST_DATABASE_URL)
+def db_pool():
+    pool = create_pool(TEST_DATABASE_URL)
     yield pool
-    await pool.close()
+    pool.close()
 
 @pytest.fixture(autouse=True)
-async def clean_db(db_pool):
-    """Truncate all tables before each test to ensure isolation."""
-    async with db_pool.acquire() as conn:
-        await conn.execute("""
-            TRUNCATE asset, daily_price, factor_snapshot, score_snapshot,
-                     raw_source_snapshot, ingest_run, alert_rule, alert_event
-            RESTART IDENTITY CASCADE
-        """)
+def clean_db(db_pool):
+    """Truncate domain tables before each test for isolation."""
+    with db_pool.acquire() as conn:
+        conn.execute("TRUNCATE <list-domain-tables> RESTART IDENTITY CASCADE")
     yield
 
 @pytest.fixture
 def client(db_pool):
-    """FastAPI TestClient with real DB pool injected."""
-    from httpx import AsyncClient
-    from app.main import app
+    """HTTP test client with the real DB pool injected."""
+    from your_app.main import app
     return AsyncClient(app=app, base_url="http://test")
+```
 
-# Data factory fixtures
+Data factory fixtures keep tests readable:
+
+```python
 @pytest.fixture
-def make_asset(db_pool):
-    async def _make(symbol="AAPL", market="US", **kwargs):
-        async with db_pool.acquire() as conn:
-            await conn.execute(
-                "INSERT INTO asset (symbol, name, exchange, market, currency) "
-                "VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
-                symbol, kwargs.get("name", symbol), kwargs.get("exchange", "NASDAQ"),
-                market, kwargs.get("currency", "USD")
+def make_user(db_pool):
+    def _make(name="Test User", **kwargs):
+        with db_pool.acquire() as conn:
+            return conn.fetchval(
+                "INSERT INTO users (name, ...) VALUES ($1, ...) RETURNING id",
+                name, ...
             )
-        return symbol
     return _make
 ```
+
+---
 
 ## Unit Test Patterns
 
 Pure functions need no fixtures — just call and assert:
 
 ```python
-# tests/unit/signals/test_technical.py
-import pandas as pd
-from app.signals.technical import compute_rsi_signal
-
-def test_rsi_below_30_is_bullish():
-    # Given: 14 days of prices trending down (RSI will be < 30)
-    prices = pd.Series([100, 98, 96, 94, 92, 90, 88, 86, 84, 82, 80, 78, 76, 74])
+def test_score_below_threshold_is_inactive():
+    # Given
+    features = FeatureSnapshot(value=10)
     # When
-    signal = compute_rsi_signal(prices)
+    result = compute_score(features, threshold=20)
     # Then
-    assert signal.signal_type == "bullish"
-    assert signal.value < 30
+    assert result.state == "inactive"
 
-def test_rsi_with_insufficient_data_returns_unavailable():
-    prices = pd.Series([100, 98])  # less than 14 days
-    signal = compute_rsi_signal(prices)
-    assert signal.signal_type == "unavailable"
-    assert signal.weight == 0.0
+def test_score_with_no_data_returns_unavailable():
+    features = FeatureSnapshot(value=None)
+    result = compute_score(features)
+    assert result.state == "unavailable"
+    assert result.weight == 0.0
 ```
+
+---
 
 ## Integration Test Patterns
 
 ```python
-# tests/integration/test_api_assets.py
-import pytest
-
-@pytest.mark.asyncio
-async def test_get_asset_returns_detail(client, make_asset):
+def test_get_resource_returns_detail(client, make_resource):
     # Given
-    await make_asset("AAPL", market="US", name="Apple Inc.")
+    make_resource(id="abc", name="Example")
     # When
-    response = await client.get("/v1/assets/AAPL")
+    response = client.get("/v1/resources/abc")
     # Then
     assert response.status_code == 200
-    data = response.json()["data"]
-    assert data["symbol"] == "AAPL"
-    assert data["market"] == "US"
+    body = response.json()["data"]
+    assert body["id"] == "abc"
 
-@pytest.mark.asyncio
-async def test_get_unknown_asset_returns_404(client):
-    # Given: no assets in DB (clean_db fixture)
-    # When
-    response = await client.get("/v1/assets/INVALID")
-    # Then
+def test_get_unknown_resource_returns_404(client):
+    # Given: no resources in DB (clean_db fixture)
+    response = client.get("/v1/resources/missing")
     assert response.status_code == 404
-    assert response.json()["error"]["code"] == "ASSET_NOT_FOUND"
+    assert response.json()["error"]["code"] == "RESOURCE_NOT_FOUND"
 ```
+
+---
 
 ## What NOT to Mock
 
-- **PostgreSQL** — always use a real test DB. Mock DB = false confidence.
-- **Pure functions** — don't mock your own code; test it directly.
+- **The real database** — always use a real test DB. Mock DB = false confidence. SQLite-as-substitute for Postgres = false confidence.
+- **Your own pure functions** — don't mock code you control; test it directly.
 
-**Mock only**:
-- External HTTP APIs (yfinance, Alpha Vantage, FRED, Finnhub) in unit tests — use `pytest-mock` or `responses` library
-- Clock/time in market hours tests — use `freezegun`
+**Do mock**:
+- External HTTP APIs in unit tests — use a mocking library (`responses`, `nock`, `httpmock`, etc.)
+- The system clock in time-sensitive tests — use a clock fixture (`freezegun`, `sinon`, etc.)
+
+---
+
+## Coverage Targets
+
+- 80% per module minimum (CI gate)
+- Every acceptance criterion has at least one test
+- Every error path has a test
+- Every config / env var has a test that confirms it is read correctly
+
+Coverage is a floor, not a goal. 100% line coverage with no assertions teaches you nothing — write meaningful tests, then the coverage follows.
+
+---
 
 ## Running Tests
 
+The exact command depends on your language and test runner. Pattern:
+
 ```bash
 # All tests
-pytest -q
+<test-runner>
 
-# Unit tests only (fast)
-pytest tests/unit/ -q
+# Fast unit tests only
+<test-runner> tests/unit/
 
 # Integration tests only
-pytest tests/integration/ -q
-
-# Specific file
-pytest tests/unit/signals/test_technical.py -v
+<test-runner> tests/integration/
 
 # With coverage
-pytest --cov=app --cov-report=term-missing
+<test-runner> --coverage
 ```
+
+Wire the same command into the `make test` target so the local and CI commands are identical — see `Makefile`.

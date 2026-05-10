@@ -1,6 +1,6 @@
 ---
 name: risk-management
-description: Risk identification, classification, mitigation, and tracking for the recommendator project. Covers project, technical, domain, and operational risk categories. Used by orchestrator, architect, product-manager, and analyst.
+description: Risk identification, classification, mitigation, and tracking. Covers project, technical, domain, and operational risk categories. Used by orchestrator, architect, product-manager, and domain-expert.
 ---
 
 # Risk Management
@@ -9,7 +9,7 @@ description: Risk identification, classification, mitigation, and tracking for t
 
 Every risk is rated on two dimensions:
 
-**Likelihood**: How probable is the risk materializing?
+**Likelihood**: How probable is the risk materialising?
 | Rating | Label | Meaning |
 |---|---|---|
 | 1 | Rare | Unlikely under normal conditions |
@@ -18,14 +18,14 @@ Every risk is rated on two dimensions:
 | 4 | Likely | Will probably happen |
 | 5 | Almost certain | Expected to happen |
 
-**Impact**: What is the effect if it materializes?
+**Impact**: What is the effect if it materialises?
 | Rating | Label | Meaning |
 |---|---|---|
 | 1 | Negligible | Minor inconvenience, no data loss |
 | 2 | Minor | Small delay, easily recovered |
 | 3 | Moderate | Significant effort to recover, some data loss possible |
 | 4 | Major | Phase delayed, meaningful data/time loss |
-| 5 | Critical | System unusable, investment decisions compromised |
+| 5 | Critical | System unusable, downstream decisions compromised |
 
 **Risk Score** = Likelihood × Impact
 
@@ -57,11 +57,11 @@ Each risk in `docs/risks/risk-register.md` follows this format:
 
 **Description**: What could go wrong and why.
 
-**Consequences**: What happens if this risk materializes.
+**Consequences**: What happens if this risk materialises.
 
 **Mitigation**: Concrete steps taken or planned to reduce likelihood or impact.
 
-**Contingency**: What to do if it materializes despite mitigation.
+**Contingency**: What to do if it materialises despite mitigation.
 
 **Review trigger**: Condition that should prompt re-evaluation of this risk.
 ```
@@ -71,44 +71,36 @@ Each risk in `docs/risks/risk-register.md` follows this format:
 ## Risk Categories
 
 ### Project Risks
-Threaten delivery timeline, scope, or quality.
-
-Common risks for this project:
+Threaten delivery timeline, scope, or quality. Generic examples:
 - **Scope creep** — adding features beyond the current phase
-- **Over-engineering** — building infrastructure for future needs that never materialize
-- **External API deprecation** — yfinance, Alpha Vantage, or Finnhub changing terms or structure
-- **Learning curve** — new technologies slowing delivery (K8s, TimescaleDB added prematurely)
+- **Over-engineering** — building infrastructure for future needs that never materialise
+- **External dependency change** — an upstream API or vendor changes terms or schema
+- **Learning curve** — new technology slowing delivery beyond budget
 
 ### Technical Risks
-Threaten system correctness, reliability, or performance.
-
-Common risks for this project:
-- **Data quality** — yfinance returning stale, incorrect, or missing data without indication
+Threaten system correctness, reliability, or performance. Generic examples:
+- **Data quality** — upstream returning stale, incorrect, or missing data without indication
 - **Schema migration failure** — a bad migration corrupts or loses data
-- **DB performance degradation** — query latency grows as data accumulates
+- **Performance degradation** — query latency grows as data accumulates
 - **Missing index** — a slow query in production that wasn't caught in testing
-- **Silent scoring failure** — processor crashes without alert; scores go stale unnoticed
+- **Silent processing failure** — a worker crashes without alert; output goes stale unnoticed
 
-### Domain / Algorithm Risks
-Threaten the quality of investment recommendations.
+### Domain Risks
+Specific to the system's purpose. Examples for a recommendation / analytics system:
+- **Model decay** — a signal that worked historically stops working
+- **Look-ahead bias** — using data that wouldn't have been available at decision time
+- **Regime change** — distribution shift breaks assumptions
+- **Output mistaken for advice** — users treat probabilistic output as deterministic
 
-Common risks for this project:
-- **Factor decay** — a signal that worked historically stops working (crowding, regime change)
-- **Data snooping bias** — backtest optimizes for past data, doesn't generalize
-- **Look-ahead bias** — using data in scoring that wouldn't have been available at decision time
-- **Market regime change** — momentum/growth factors underperform in value/defensive environments
-- **Finnish market data gaps** — yfinance coverage for .HE tickers is incomplete for fundamentals
-- **Recommendation acting as advice** — treating scores as certainty rather than probabilistic signal
+Define domain risks per project — see your domain-expert agent.
 
 ### Operational Risks
-Threaten the running system in production.
-
-Common risks for this project:
-- **Secret exposure** — API key committed to git or logged
-- **Droplet data loss** — PostgreSQL on a single node with no backup
-- **Ingest failure undetected** — scores go stale but no alert fires
-- **Caddy TLS expiry** — cert renewal fails, HTTPS breaks
-- **Manual infra drift** — someone SSH's and changes something not in git
+Threaten the running system in production. Generic examples:
+- **Secret exposure** — a credential committed to git or logged
+- **Data loss** — single-node DB with no backup
+- **Silent ingest failure** — outputs go stale but no alert fires
+- **TLS / certificate expiry** — automatic renewal fails, HTTPS breaks
+- **Manual infra drift** — someone changes something out-of-band that isn't in git
 
 ---
 
@@ -121,10 +113,9 @@ For critical components, the architect produces an FMEA table:
 
 | Failure Mode | Effect | Likelihood | Severity | Detection | RPN | Mitigation |
 |---|---|---|---|---|---|---|
-| yfinance returns empty DataFrame | No price data ingested for asset | 3 | 4 | Low (silent) | 48 | Check df.empty after fetch; log + raise NoDataError |
+| Upstream returns empty payload | No data ingested | 3 | 4 | Low (silent) | 48 | Check empty after fetch; raise NoDataError |
 | DB connection pool exhausted | API returns 503 | 2 | 4 | Medium (health check) | 32 | Pool size tuning; circuit breaker on DB calls |
-| Scoring worker crashes mid-run | Partial scores; some assets missing today's score | 2 | 3 | Low (stale score alert) | 24 | Idempotent scoring; Grafana staleness alert |
-| Redis OOM (cache full) | Cache misses; all reads hit DB | 2 | 2 | Low | 16 | maxmemory + allkeys-lru; DB handles load |
+| Worker crashes mid-run | Partial outputs | 2 | 3 | Low (staleness alert) | 24 | Idempotent processing; freshness alert |
 ```
 
 **Risk Priority Number (RPN)** = Likelihood × Severity × (6 - Detection rating)
@@ -140,16 +131,16 @@ Detection: 1 = immediate, 5 = never detected
 3. Ensure all High/Critical risks have mitigations in place before proceeding
 
 ### Before a significant design decision
-- Architect includes a risk section in every ADR
+- The architect includes a risk section in every ADR
 - Any new external dependency gets a risk entry
 
-### Before adding a new factor (analyst)
-- Analyst documents factor failure conditions in the factor specification
-- Backtesting criteria address look-ahead bias explicitly
+### Before adding a new domain rule / model / threshold
+- The domain-expert documents failure conditions in the specification
+- Validation criteria address bias and overfitting explicitly
 
 ### Ongoing
-- Grafana pipeline dashboard surfaces operational risks automatically (stale data, failed ingest)
-- `ingest_run` failures auto-populate as observable events
+- Operational dashboards surface operational risks automatically (stale data, failed runs)
+- Run-history failures auto-populate as observable events
 
 ---
 
@@ -157,11 +148,11 @@ Detection: 1 = immediate, 5 = never detected
 
 | Strategy | When to use | Example |
 |---|---|---|
-| **Avoid** | Risk is too high; change the approach | Don't use a single-node DB for critical data → use Managed PostgreSQL |
+| **Avoid** | Risk is too high; change the approach | Don't use a single-node DB for critical data — use a managed DB |
 | **Mitigate** | Reduce likelihood or impact | Add staleness alerts to detect silent ingest failures |
-| **Transfer** | Move risk to a third party | Use DigitalOcean Managed PostgreSQL (backup is their responsibility) |
-| **Accept** | Risk is low enough; cost of mitigation exceeds benefit | Accept yfinance unofficial API risk — free tier, easy to swap |
-| **Contingency** | Plan for if it happens | If yfinance breaks: fall back to Alpha Vantage; if both break: serve stale data with warning |
+| **Transfer** | Move risk to a third party | Use a managed service so backup is the provider's responsibility |
+| **Accept** | Risk is low enough; cost of mitigation exceeds benefit | Accept the unofficial-API risk — free, easy to swap |
+| **Contingency** | Plan for if it happens | If primary upstream breaks, fall back to secondary; if both break, serve stale data with a clear warning |
 
 ---
 
@@ -171,5 +162,5 @@ Detection: 1 = immediate, 5 = never detected
 |---|---|
 | Low | Log in risk register, monitor |
 | Medium | Define mitigation steps, assign to relevant agent |
-| High | Block current phase task until mitigation is in place; document in ADR |
+| High | Block current phase task until mitigation is in place; document in an ADR |
 | Critical | Stop work, escalate to orchestrator, do not proceed until resolved |

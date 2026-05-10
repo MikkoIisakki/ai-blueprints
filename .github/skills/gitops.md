@@ -1,6 +1,6 @@
 ---
 name: gitops
-description: GitOps principles, branch strategy, environment promotion, image tagging, rollback, and drift prevention for the recommendator project.
+description: GitOps principles, branch strategy, environment promotion, image tagging, rollback, and drift prevention.
 ---
 
 # GitOps
@@ -12,7 +12,7 @@ description: GitOps principles, branch strategy, environment promotion, image ta
 Every change to infrastructure, config, or application code flows through a Git commit. The running system must always reflect what is in the `main` branch. No out-of-band changes, no SSH-and-edit, no manual `docker compose up` in production.
 
 ```
-Developer → PR → CI passes → Merge to main → CD applies automatically → System matches main
+Developer -> PR -> CI passes -> Merge to main -> CD applies automatically -> System matches main
 ```
 
 If the running system differs from `main`, that is a bug.
@@ -24,8 +24,8 @@ If the running system differs from `main`, that is a bug.
 Use trunk-based development, not GitFlow. `main` is always deployable.
 
 ```
-main ──────────────────────────────────────────────────► (always deployable)
-        │           │           │
+main ----------------------------------------------> (always deployable)
+        |           |           |
     feature/x   feature/y   fix/z
      (short-lived, < 2 days ideally)
 ```
@@ -39,32 +39,34 @@ main ─────────────────────────
 
 **Branch naming**:
 ```
-feature/<short-description>     feat/add-rsi-signal
-fix/<short-description>         fix/missing-fi-prices
-chore/<short-description>       chore/update-dependencies
-docs/<short-description>        docs/update-api-design
+feature/<short-description>     feat/add-<thing>
+fix/<short-description>         fix/<bug>
+chore/<short-description>       chore/update-deps
+docs/<short-description>        docs/<topic>
 ```
 
 ---
 
 ## Environment Promotion
 
+A typical progression as the system matures:
+
 ```
 Local (Docker Compose)
-    │  developer verifies manually
-    ▼
+    |  developer verifies manually
+    v
 main branch
-    │  CI passes (tests + lint + coverage + migration check)
-    ▼
-Stage B: DigitalOcean Droplet   ← auto-deployed on merge to main (Phase 3)
-    │  smoke tests pass
-    ▼
-(Phase C: DOKS production)      ← manual approval gate before prod
+    |  CI passes (tests + lint + coverage + migration check)
+    v
+Single deployed environment      <- auto-deployed on merge to main
+    |  smoke tests pass
+    v
+(Production / multi-tenant)      <- manual approval gate before prod
 ```
 
-For Phase A & B (current): `local → main → Droplet`. No staging environment needed — personal use tolerates brief downtime.
+For early-stage / single-user systems: `local -> main -> single environment` is usually enough. No staging needed when brief downtime is tolerable.
 
-For Phase C (multi-user): add a `staging` environment with a separate Droplet that auto-deploys; production requires manual approval in GHA.
+For multi-user / production: add a separate `staging` environment that auto-deploys; production requires manual approval in CI.
 
 ---
 
@@ -74,22 +76,23 @@ Never deploy `latest` in production. Every deployed image is traceable to a Git 
 
 ```
 # Tag format
-ghcr.io/owner/recommendator-backend:<git-sha>      # primary, immutable
-ghcr.io/owner/recommendator-backend:v0.2.0         # release tag
-ghcr.io/owner/recommendator-backend:main           # branch tip (dev only)
+ghcr.io/<owner>/<service>:<git-sha>      # primary, immutable
+ghcr.io/<owner>/<service>:v0.2.0         # release tag
+ghcr.io/<owner>/<service>:main           # branch tip (dev only)
 ```
 
-**GHA build + push workflow** (`image-build.yml`, Phase 3):
+Build-and-push workflow:
+
 ```yaml
 - name: Build and push
   uses: docker/build-push-action@v5
   with:
-    context: ./backend
+    context: ./<service>
     target: prod
     push: true
     tags: |
-      ghcr.io/${{ github.repository }}/backend:${{ github.sha }}
-      ghcr.io/${{ github.repository }}/backend:${{ github.ref_name }}
+      ghcr.io/${{ github.repository }}/<service>:${{ github.sha }}
+      ghcr.io/${{ github.repository }}/<service>:${{ github.ref_name }}
     cache-from: type=gha
     cache-to: type=gha,mode=max
 ```
@@ -98,25 +101,25 @@ ghcr.io/owner/recommendator-backend:main           # branch tip (dev only)
 
 ## CD — Applying Changes
 
-### Stage B (Droplet, Docker Compose)
+### Single-server (Docker Compose on a VM)
 
-CD workflow SSHes to the Droplet, updates the compose file, and runs `docker compose up -d`. The Droplet always runs whatever is in `main`.
+CD workflow connects to the server, updates the compose file, and runs `docker compose up -d`. The server always runs whatever is in `main`.
 
 ```bash
-# On the Droplet — CD script
-cd /opt/recommendator
+# Generic CD script — runs on the deploy target
+cd /opt/<app>
 git fetch origin
-git reset --hard origin/main          # Droplet matches main, always
+git reset --hard origin/main          # target matches main, always
 docker compose pull                   # pull new image tags
 docker compose up -d --build          # apply changes
-psql $DATABASE_URL -f db/migrations/latest.sql  # apply pending migrations
+# apply pending migrations (use your migration runner)
 ```
 
-**No drift allowed**: if someone SSH'd and made a manual change, `git reset --hard origin/main` eliminates it.
+**No drift allowed**: if someone made a manual change on the host, `git reset --hard origin/main` eliminates it.
 
-### Stage C (DOKS, Kubernetes)
+### Kubernetes / orchestrated
 
-Use Flux CD or Argo CD for GitOps reconciliation. The cluster continuously watches `k8s/` in `main` and applies any drift. Manual `kubectl apply` is forbidden.
+Use Flux CD or Argo CD for GitOps reconciliation. The cluster continuously watches the manifest directory in `main` and applies any drift. Manual `kubectl apply` is forbidden.
 
 ---
 
@@ -127,16 +130,16 @@ Use Flux CD or Argo CD for GitOps reconciliation. The cluster continuously watch
 Never rollback by SSH-ing and running old commands.
 
 ```bash
-# Rollback procedure
 git revert <bad-commit-sha>    # creates a new revert commit
 git push origin main           # triggers CD, which applies the revert
 ```
 
-For a bad DB migration: write a new migration that undoes it. Never run `DROP TABLE` manually.
+For a bad DB migration: write a new migration that undoes it. Never run destructive SQL manually against the live DB.
 
 ```sql
--- db/migrations/003_revert_bad_column.sql
-ALTER TABLE factor_snapshot DROP COLUMN IF EXISTS bad_column;
+-- db/migrations/NNN_revert_bad_change.sql
+-- Always idempotent — safe to re-run
+ALTER TABLE <table> DROP COLUMN IF EXISTS <bad_column>;
 ```
 
 ---
@@ -147,11 +150,12 @@ ALTER TABLE factor_snapshot DROP COLUMN IF EXISTS bad_column;
 |---|---|
 | Manual infra changes | `git reset --hard origin/main` in every CD run |
 | Untracked config | `.env.example` always kept in sync with required vars |
-| Grafana dashboard click-ops | Dashboards provisioned from files; Grafana UI is read-only in prod |
+| Dashboard click-ops | Dashboards provisioned from files; the dashboarding UI is read-only in prod |
 | DB schema divergence | All migrations in `db/migrations/`, applied in CI and CD |
-| Secrets in code | `git-secrets` or `gitleaks` in CI pre-check |
+| Secrets in code | `gitleaks` (or equivalent) in CI as a hard gate |
 
-Add `gitleaks` as a GHA step to catch accidentally committed secrets:
+Wire `gitleaks` into CI as a hard gate:
+
 ```yaml
 - name: Check for secrets
   uses: gitleaks/gitleaks-action@v2
@@ -164,20 +168,21 @@ Add `gitleaks` as a GHA step to catch accidentally committed secrets:
 ## Pull Request Standards
 
 Every PR must have:
-- A descriptive title (`feat:`, `fix:`, `chore:`, `docs:` prefix)
+- A descriptive title (`feat:`, `fix:`, `chore:`, `docs:` prefix — Conventional Commits)
 - A description explaining **why**, not just what
 - CI passing (tests + lint + coverage + migration check)
 - At least self-review against the engineer/devops checklist
 
-PR title format (Conventional Commits):
+PR title format examples:
+
 ```
-feat: add RSI signal to factor engine
-fix: missing daily price for Helsinki close time
-chore: bump yfinance to 0.2.38
-docs: update API design for /v1/rankings endpoint
-refactor: extract scoring weights to config file
-test: add edge cases for insufficient RSI data
-ci: add gitleaks secret scanning
+feat: add <feature>
+fix: <bug>
+chore: bump <dependency>
+docs: update <topic>
+refactor: extract <thing>
+test: add edge cases for <behaviour>
+ci: add <gate>
 ```
 
 These commit prefixes enable automated changelog generation.
