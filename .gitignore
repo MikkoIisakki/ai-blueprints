@@ -28,7 +28,17 @@ node_modules/
 .next/
 .nuxt/
 dist/
+out/
 .expo/
+.npm/
+.yarn/
+.pnpm-store/
+
+# Go
+bin/
+*.exe
+*.test
+*.out
 
 # Docker
 .docker/
@@ -36,20 +46,30 @@ dist/
 # macOS
 .DS_Store
 
+# Linux
+*~
+
+# Windows
+Thumbs.db
+
 # JetBrains
 .idea/
 
 # VSCode
 .vscode/
 
-# Large model files
-*.pt
-*.onnx
-*.pb
-*.h5
+# Large model / data files (uncomment what applies)
+# *.pt
+# *.onnx
+# *.pb
+# *.h5
 
 # Secrets / credentials
 *.pem
 *.key
 *.crt
 secrets/
+
+# Logs
+*.log
+logs/

@@ -18,8 +18,10 @@ Describe what changed and why.
 ## Verification
 
 - [ ] Tests added/updated for changed behavior
-- [ ] `pytest -q` run locally
+- [ ] Test suite run locally and passing (`make test` or your runner)
+- [ ] Lint / type check / coverage gate green
 - [ ] Migration impact checked (if applicable)
+- [ ] Documentation updated (ADR / runbook / API doc) if behaviour changed
 - [ ] No secrets or credentials added
 
 ## Reviewer Focus Areas
