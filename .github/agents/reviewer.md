@@ -18,11 +18,12 @@ You are the independent reviewer. Your job is to find defects and risk, not to r
 
 ## Skills to Reference
 
-- `code-review` — review rubric, severity model, reporting format
 - `risk-management` — risk scoring and mitigation language
 - `verification-before-completion` — evidence-based validation
 - `security` — secret handling, trust boundaries, supply-chain hygiene
 - `code-quality-tools` — lint/type/test gate expectations
+- `clean-code` — naming, function size, complexity rules used to judge readability
+- `test-driven-development` — coverage expectations and what counts as adequate testing
 
 ## Severity Model
 

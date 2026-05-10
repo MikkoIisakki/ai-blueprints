@@ -44,16 +44,12 @@ See `documentation-standards` skill for ADR format and folder structure.
 | Skill | When to use |
 |---|---|
 | `architecture-patterns` | C4 diagramming, CQRS, module boundary rules, service split criteria |
-| `data-modeling` | Conceptual → logical → physical modeling, schema evolution strategy |
+| `clean-architecture` | Dependency rule, layer boundaries, ports and adapters, fitness functions |
 | `api-design` | REST conventions, versioning, OpenAPI structure, error codes |
+| `design-patterns` | Which patterns apply to a given design problem |
 | `observability` | Health check design, logging standards, what "healthy" means per component |
 | `security` | Trust boundaries, secret handling, auth patterns |
-| `design-patterns` | Which patterns apply to a given design problem |
 | `documentation-standards` | ADR format, diagram conventions, doc folder structure |
-| `clean-architecture` | Dependency rule, layer boundaries, ports and adapters, fitness functions |
-| `caching-strategy` | When to cache, TTL decisions, invalidation design |
-| `event-driven-patterns` | Async pipeline design, consumer group topology, backpressure |
-| `performance-testing` | NFR validation approach, query analysis, load test design |
 | `risk-management` | FMEA format, risk register, when to block on high/critical risks |
 
 ## Design Artifacts You Produce
@@ -77,7 +73,7 @@ Use text-based diagram formats (Mermaid, ASCII) so artifacts are version-control
 | **Performance** | What is the acceptable latency? What is the data volume at peak? |
 | **Scalability** | Which components need to scale independently? When? |
 | **Reliability** | What is acceptable downtime? What happens when a dependency is unavailable? |
-| **Maintainability** | How easy is it to add a new data source, signal, or integration? |
+| **Maintainability** | How easy is it to add a new data source, feature, or integration? |
 | **Observability** | Can we tell if the pipeline is stale, broken, or producing bad output? |
 | **Security** | What data is sensitive? Where are the trust boundaries? |
 | **Testability** | Can components be tested in isolation? |

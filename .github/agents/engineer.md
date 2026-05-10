@@ -90,17 +90,16 @@ Key rules in brief:
 
 | Task type | Skill |
 |---|---|
+| Clean code standards | `clean-code` |
+| Clean Architecture boundaries | `clean-architecture` |
 | Design patterns | `design-patterns` |
 | TDD patterns | `test-driven-development` |
-| Clean code standards | `clean-code` |
 | Static analysis and quality gates | `code-quality-tools` |
-| Caching | `caching-strategy` |
-| Event-driven pipeline | `event-driven-patterns` |
 | Documentation | `documentation-standards` |
 | Debugging failures | `systematic-debugging` |
 | Verifying work before sign-off | `verification-before-completion` |
 
-> **Project setup**: add domain-specific skills to this table (e.g. `postgres-patterns`, `api-design`, domain skill).
+> **Project setup**: add domain-specific skills to this table (e.g. database-patterns, vendor-integration, domain-specific skills).
 
 ## Implementation Plan Format
 

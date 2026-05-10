@@ -79,14 +79,14 @@ Adapt the flow: skip steps that genuinely don't apply.
 
 ## Phase Gates
 
-Define phases during project initialization. Template:
+> **Project setup**: fill in per project. See `docs/PLAN.md` for the canonical plan; this table is a quick-reference summary. Generic template:
 
 | Phase | Content |
 |---|---|
-| **Phase 1** | Foundation: project structure, core data pipeline, basic API |
+| **Phase 1** | Foundation: project structure, minimal end-to-end path, basic CI |
 | **Phase 2** | Core feature implementation |
 | **Phase 3** | Operational hardening: alerts, dashboards, observability |
-| **Phase 4** | Polish: backtest/validation, premium integrations, UI, deployment |
+| **Phase 4** | Polish, validation, deployment, production-readiness |
 
 Do not route work that belongs to a future phase. If a task spans phases, split it.
 
